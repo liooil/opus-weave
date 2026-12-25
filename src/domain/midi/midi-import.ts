@@ -162,7 +162,7 @@ export function inspectMidi(data: ArrayBuffer, fileName?: string): MidiInspectio
     warnings.push(`${hangingNotes} hanging note-on event(s) without a matching note-off (implicit end-of-track note-offs are normal)`)
   }
 
-  const durationBeats = midi.lastVoiceEventTick > 0 ? midi.lastVoiceEventTick / ppq : tempoMap.tickToSeconds(midi.duration * ppq)
+  const durationBeats = midi.lastVoiceEventTick / ppq
 
   return {
     format: midi.format,

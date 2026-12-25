@@ -4,6 +4,19 @@ Milestone 1 establishes `.owt` as the primary editable format. MIDI is an
 import, playback and export format; MIDI import intentionally extracts and
 simplifies a melody instead of preserving performance events.
 
+## Current scope
+
+- Available today: score editing and playback, lossy melody import, MIDI export,
+  pitch-based practice, synchronized views, browser WAV export and a model
+  catalog with managed DeepSeek discovery. LiveOwtTranscriber provides
+  incremental transcription in the domain layer.
+- Experimental: model-assisted drafts, media transcription, section plans
+  and real-time AI duets at a selected BPM with played-note transcription.
+- Library only: MidiRecorder and Type 0 take export. General GUI recording needs
+  start/stop and disconnect handling, unsaved-take recovery and an explicit
+  choice between saving raw MIDI and extracting a melody.
+- Milestones 2–6 describe future work except where explicitly marked available.
+
 ## Milestone 1: OWT melody editor — implemented
 
 - Score-only OWT documents with deterministic parsing and serialization.
@@ -22,7 +35,7 @@ simplifies a melody instead of preserving performance events.
 
 ## Milestone 3: Human–AI ensemble and score following
 
-- Basic AI call-and-response from the latest live phrase is available; tempo-following ensemble remains future work.
+- Real-time AI duet is available experimentally. Following a score and adapting to live tempo remain future work.
 - The user selects the part they will perform; the app plays the rest.
 - Real-time MIDI score following.
 - Automatic page turns.

@@ -339,6 +339,11 @@ export function validateCompositionSpec(input: unknown): ValidationResult {
     }
   }
 
+  if (spec.durationBeats !== undefined) {
+    if (!Number.isFinite(spec.durationBeats) || spec.durationBeats + 1e-9 < totalDurationBeats || spec.durationBeats < 0) {
+      errors.push(err('durationBeats', 'must be finite, nonnegative and include all notes'))
+    } else totalDurationBeats = spec.durationBeats
+  }
   stats.durationBeats = totalDurationBeats
   if (stats.noteCount > 0) {
     stats.pitchRange = { min: noteRanges.min, max: noteRanges.max }

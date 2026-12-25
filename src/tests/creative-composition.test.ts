@@ -174,6 +174,8 @@ describe('OWT AI client', () => {
     expect(result).toBe(validAiOwt)
     expect(requests).toHaveLength(2)
     expect(requests[1]!.messages).toHaveLength(4)
+    expect(requests[1]!.messages[2]).toEqual({ role: 'assistant', content: 'not an owt document' })
+    expect(requests[1]!.messages[3]).toMatchObject({ content: expect.stringContaining('Validation error: 1:1 expected: owt 0.1 score') })
   })
 
   test('completes generation with invalid OWT by default and leaves validation to the editor', async () => {

@@ -1,7 +1,10 @@
 import type { OwtScore, OwtScoreTrack } from '../owt/ast.ts'
 import { parseOwtOrThrow } from '../owt/parser.ts'
 import { repairCommonOwtErrors } from '../owt/repair.ts'
-import { addRational, compareRational, rational, rationalToNumber } from '../owt/rational.ts'
+import { TempoMap } from '../composition/tempo-map.ts'
+import { MeasureIndex } from '../owt/measure-index.ts'
+import { scoreEnd } from '../owt/streaming.ts'
+import { addRational, rational, rationalToNumber } from '../owt/rational.ts'
 import { serializeScore } from '../owt/serializer.ts'
 import { defaultOwtAiPromptTemplates, type OwtAiPromptTemplates } from './owt-ai.ts'
 
@@ -59,10 +62,14 @@ export interface FullCompositionAnalysis {
   durationSeconds: number
   targetDeviationSeconds: number
   bars: number
+  targetBars: number
+  targetDurationSeconds: number
+  /** Coverage of planned bar windows, not semantic identification. */
+  sections: Array<{ id: string; targetBars: number; bars: number; durationSeconds: number; notesPerBar: number | null; status: 'complete' | 'partial' | 'missing' }>
   sectionsPresent: string[]
   missingSections: string[]
   tracks: Array<{ name: string; channel: number; program: number; minPitch: number | null; maxPitch: number | null; notesPerBar: number }>
-  repetitionRatio: number
+  repetitionRatio: number | null
   longestGlobalSilenceBeats: number
   channelProgramConflicts: number[]
   climaxDensityIncreased: boolean | null
@@ -129,6 +136,8 @@ export function parseCompositionPlan(value: string | unknown): CompositionPlan {
   const root = record(typeof value === 'string' ? parseTextPlan(value) : value, 'composition plan')
   if (typeof root.title !== 'string' || !root.title.trim()) throw new Error('plan title is required')
   if (typeof root.meter !== 'string' || !/^\d+\/\d+$/.test(root.meter)) throw new Error('plan meter must be numerator/denominator')
+  const [beats, unit] = root.meter.split('/').map(Number)
+  if (!beats || beats > 64 || !unit || !Number.isSafeInteger(unit) || !Number.isInteger(Math.log2(unit))) throw new Error('invalid plan meter')
   if (typeof root.key !== 'string' || !/^[A-G](?:#|b)? (?:major|minor)$/.test(root.key)) throw new Error('plan key is invalid')
   if (!Array.isArray(root.sections) || root.sections.length < 2) throw new Error('full composition requires at least two sections')
   const seen = new Set<string>()
@@ -136,6 +145,7 @@ export function parseCompositionPlan(value: string | unknown): CompositionPlan {
     const item = record(raw, `sections[${index}]`)
     if (typeof item.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(item.id) || seen.has(item.id)) throw new Error(`sections[${index}].id must be unique and stable`)
     seen.add(item.id)
+    if (!Number.isInteger(item.bars)) throw new Error('section bars must be an integer')
     if (typeof item.name !== 'string' || typeof item.mood !== 'string' || typeof item.role !== 'string') throw new Error(`sections[${index}] text fields are required`)
     if (!Array.isArray(item.instrumentation) || item.instrumentation.some((entry) => typeof entry !== 'string')) throw new Error(`sections[${index}].instrumentation must be strings`)
     if (item.density !== 'sparse' && item.density !== 'medium' && item.density !== 'dense') throw new Error(`sections[${index}].density is invalid`)
@@ -173,13 +183,22 @@ function sectionPrompt(templates: OwtAiPromptTemplates, plan: CompositionPlan, s
   return expandTemplate(templates.fullCompositionSection, { section: sectionSpec(plan, section), previous: previousText, revision: revisionText })
 }
 
-function validateSection(plan: CompositionPlan, section: CompositionSectionPlan, owt: string): string {
+function validateSection(plan: CompositionPlan, section: CompositionSectionPlan, owt: string, completed: readonly ComposedSection[]): string {
   // Deterministically repair the common AI-output OWT errors (typography,
   // case, bar boundaries) before validating, so a slightly-off section does
   // not consume an AI retry and does not leave the assembled score broken.
   const score = parseOwtOrThrow(repairCommonOwtErrors(owt).text)
   const expected = sectionDurationBeats(plan, section)
+  const known = new Map(completed.filter(item => item.id !== section.id)
+    .flatMap(item => parseOwtOrThrow(item.owt).tracks.map(track => [track.name, track] as const)))
+  const names = new Set<string>()
   for (const track of score.tracks) {
+    if (names.has(track.name)) throw new Error('duplicate track in section: ' + track.name)
+    names.add(track.name)
+    const existing = known.get(track.name)
+    if (existing && (existing.channel !== track.channel || existing.program !== track.program)) {
+      throw new Error(`track ${track.name} must keep channel=${existing.channel} program=${existing.program}`)
+    }
     const end = track.events.reduce((maximum, event) => event.kind === 'note' || event.kind === 'rest' ? Math.max(maximum, rationalToNumber(event.at) + rationalToNumber(event.duration)) : maximum, 0)
     if (Math.abs(end - expected) > 1e-9) throw new Error(`section ${section.id} track ${track.name} spans ${end} beats; expected ${expected}`)
   }
@@ -199,7 +218,7 @@ export function assembleFullComposition(plan: CompositionPlan, sections: readonl
     const score = parseOwtOrThrow(section.owt)
     tempos.push({ position: { measure: measureOffset + 1, beat: rational(1) }, at: beatOffset, bpm: sectionPlan.tempoStart })
     if (sectionPlan.tempoEnd !== undefined && sectionPlan.bars > 1) {
-      const at = addRational(beatOffset, rational(sectionDurationBeats(plan, sectionPlan) * (sectionPlan.bars - 1), sectionPlan.bars))
+      const at = addRational(beatOffset, rational(numerator * 4 * (sectionPlan.bars - 1), denominator))
       tempos.push({ position: { measure: measureOffset + sectionPlan.bars, beat: rational(1) }, at, bpm: sectionPlan.tempoEnd })
     }
     for (const source of score.tracks) {
@@ -209,7 +228,7 @@ export function assembleFullComposition(plan: CompositionPlan, sections: readonl
       target.events.push(...source.events.map((event) => ({ ...event, at: addRational(event.at, beatOffset) })))
       tracks.set(key, target)
     }
-    beatOffset = addRational(beatOffset, rational(sectionDurationBeats(plan, sectionPlan)))
+    beatOffset = addRational(beatOffset, rational(numerator * 4 * sectionPlan.bars, denominator))
     measureOffset += sectionPlan.bars
   }
   const [tonic, mode] = plan.key.split(' ') as [string, 'major' | 'minor']
@@ -220,10 +239,13 @@ export function assembleFullComposition(plan: CompositionPlan, sections: readonl
 
 export function analyzeFullComposition(plan: CompositionPlan, owt: string): FullCompositionAnalysis {
   const score = parseOwtOrThrow(owt)
-  const [numerator, denominator] = meterParts(plan)
-  const beatsPerBar = numerator * 4 / denominator
-  const bars = plan.sections.reduce((sum, section) => sum + section.bars, 0)
-  const durationSeconds = plan.sections.reduce((sum, section) => sum + sectionDurationBeats(plan, section) * 60 / ((section.tempoStart + (section.tempoEnd ?? section.tempoStart)) / 2), 0)
+  const index = new MeasureIndex(score.meters)
+  const end = scoreEnd(score)
+  const bars = index.barsUntil(end)
+  const tempos = score.tempos.map(change => ({ beat: rationalToNumber(change.at), bpm: change.bpm }))
+  const clock = new TempoMap({ ppq: score.ppq, tempos, defaultTempo: tempos[0]?.bpm ?? 120 })
+  const seconds = (beat: number) => clock.tickToSeconds(clock.beatToTick(beat))
+  const durationSeconds = seconds(rationalToNumber(end))
   const signatures: string[] = []
   const intervals: Array<[number, number]> = []
   const trackAnalysis = score.tracks.map((track) => {
@@ -233,7 +255,7 @@ export function analyzeFullComposition(plan: CompositionPlan, owt: string): Full
       signatures.push(`${event.pitches.join('.')}:${event.duration.numerator}/${event.duration.denominator}`)
       intervals.push([rationalToNumber(event.at), rationalToNumber(event.at) + rationalToNumber(event.duration)])
     }
-    return { name: track.name, channel: track.channel, program: track.program, minPitch: pitches.length ? Math.min(...pitches) : null, maxPitch: pitches.length ? Math.max(...pitches) : null, notesPerBar: notes.length / bars }
+    return { name: track.name, channel: track.channel, program: track.program, minPitch: pitches.length ? Math.min(...pitches) : null, maxPitch: pitches.length ? Math.max(...pitches) : null, notesPerBar: notes.length / Math.max(1, bars) }
   })
   const unique = new Set(signatures)
   const sorted = intervals.sort((a, b) => a[0] - b[0])
@@ -242,19 +264,42 @@ export function analyzeFullComposition(plan: CompositionPlan, owt: string): Full
   for (const [start, end] of sorted) { longestGlobalSilenceBeats = Math.max(longestGlobalSilenceBeats, start - soundingEnd); soundingEnd = Math.max(soundingEnd, end) }
   const programs = new Map<number, Set<number>>()
   for (const track of score.tracks) { const values = programs.get(track.channel) ?? new Set<number>(); values.add(track.program); programs.set(track.channel, values) }
-  const densityRank = { sparse: 0, medium: 1, dense: 2 }
-  const climax = plan.sections.findIndex((section) => /climax|高潮/i.test(`${section.name} ${section.role}`))
-  return { durationSeconds, targetDeviationSeconds: durationSeconds - plan.durationTargetSeconds, bars,
-    sectionsPresent: plan.sections.map((section) => section.id), missingSections: [], tracks: trackAnalysis,
-    repetitionRatio: signatures.length ? 1 - unique.size / signatures.length : 0, longestGlobalSilenceBeats,
+  longestGlobalSilenceBeats = Math.max(longestGlobalSilenceBeats, rationalToNumber(end) - soundingEnd)
+  let targetBars = 0
+  const offset = (bar: number) => rationalToNumber(index.start(Math.min(bars, bar)))
+  const expected = new Map<number, number>()
+  const sections: FullCompositionAnalysis['sections'] = plan.sections.map(section => {
+    const start = offset(targetBars)
+    const count = Math.max(0, Math.min(section.bars, bars - targetBars))
+    expected.set(start, section.tempoStart)
+    targetBars += section.bars
+    if (section.tempoEnd !== undefined && section.bars > 1) expected.set(offset(targetBars - 1), section.tempoEnd)
+    const stop = offset(targetBars)
+    const notes = intervals.filter(([at]) => at >= start && at < stop).length
+    return { id: section.id, bars: count, targetBars: section.bars, durationSeconds: seconds(stop) - seconds(start),
+      notesPerBar: count ? notes / count : null, status: count === section.bars ? 'complete' : count ? 'partial' : 'missing' }
+  })
+  const climax = plan.sections.findIndex(section => /climax|高潮/i.test(section.name + ' ' + section.role))
+  const before = sections[climax - 1]
+  const peak = sections[climax]
+  const complete = sections.filter(section => section.status === 'complete')
+  const tempoMatchesPlan = bars === targetBars && score.meters.every(m => m.numerator + '/' + m.denominator === plan.meter)
+    && [...new Set([...expected.keys(), ...tempos.map(t => t.beat)])].every(beat => {
+      const target = [...expected].reverse().find(([at]) => at <= beat)?.[1]
+      return target === clock.tempoAtTick(clock.beatToTick(beat))
+    })
+  return { durationSeconds, targetDurationSeconds: plan.durationTargetSeconds, targetDeviationSeconds: durationSeconds - plan.durationTargetSeconds,
+    bars, targetBars, sections, sectionsPresent: complete.map(s => s.id), missingSections: sections.filter(s => s.status === 'missing').map(s => s.id),
+    tracks: trackAnalysis, repetitionRatio: signatures.length ? 1 - unique.size / signatures.length : null, longestGlobalSilenceBeats,
     channelProgramConflicts: [...programs].filter(([, values]) => values.size > 1).map(([channel]) => channel),
-    climaxDensityIncreased: climax > 0 ? densityRank[plan.sections[climax]!.density] > densityRank[plan.sections[climax - 1]!.density] : null,
-    tempoMatchesPlan: score.tempos.length >= plan.sections.length && compareRational(score.tempos[0]!.at, rational(0)) === 0 }
+    climaxDensityIncreased: before?.status === 'complete' && peak?.status === 'complete' ? peak.notesPerBar! > before.notesPerBar! : null,
+    tempoMatchesPlan }
 }
 
 export class FullCompositionWorkflow {
   private controller?: AbortController
   private sections = new Map<string, ComposedSection>()
+  private failures = new Map<string, string>()
   private currentSectionId?: string
   private planValue?: CompositionPlan
 
@@ -275,16 +320,24 @@ export class FullCompositionWorkflow {
   cancel(): void { this.controller?.abort(); this.onStage({ kind: 'cancelled' }) }
 
   async createPlan(instruction: string): Promise<CompositionPlan> {
-    this.controller = new AbortController(); this.onStage({ kind: 'planning' })
+    this.sections.clear()
+    this.failures.clear()
+    this.planValue = undefined
+    this.currentSectionId = undefined
+    this.controller = new AbortController()
+    this.onStage({ kind: 'planning' })
     const prompt = expandTemplate(this.templates.fullCompositionPlan, { instruction })
-    this.planValue = parseCompositionPlan(await this.transport(
+    const rawPlan = await this.transport(
       'plan',
       prompt,
       this.controller.signal,
       (text) => this.onStream({ phase: 'plan', text }),
       (text) => this.onStream({ phase: 'plan', text, kind: 'reasoning' }),
-    ))
-    return this.planValue
+    )
+    this.controller.signal.throwIfAborted()
+    const plan = parseCompositionPlan(rawPlan)
+    this.planValue = plan
+    return plan
   }
 
   async composeSection(id: string, revision?: string): Promise<ComposedSection> {
@@ -294,21 +347,28 @@ export class FullCompositionWorkflow {
     const completed = this.planValue.sections.filter((item) => this.sections.has(item.id)).map((item) => item.id)
     this.currentSectionId = id
     this.onStage({ kind: 'composing', sectionId: id, completed })
-    const phase = revision ? 'revise' : 'section'
+    const failed = this.failures.get(id)
+    const phase = revision ? 'revise' : failed ? 'repair' : 'section'
+    const previous = this.planValue.sections[this.planValue.sections.indexOf(section) - 1]
+    const prompt = sectionPrompt(this.templates, this.planValue, section, previous && this.sections.get(previous.id), revision)
     let response = await this.transport(
       phase,
-      sectionPrompt(this.templates, this.planValue, section, this.sections.get(this.planValue.sections[this.planValue.sections.indexOf(section) - 1]?.id ?? ''), revision),
+      failed && !revision ? failed : prompt,
       this.controller?.signal,
       (text) => this.onStream({ phase, sectionId: id, text }),
       (text) => this.onStream({ phase, sectionId: id, text, kind: 'reasoning' }),
     )
     for (let attempt = 1; attempt <= this.repairRetries + 1; attempt++) {
+      this.controller?.signal.throwIfAborted()
       try {
-        const result = { id, owt: validateSection(this.planValue, section, response), attempts: attempt }
+        const result = { id, owt: validateSection(this.planValue, section, response, this.composedSections), attempts: attempt }
+        this.failures.delete(id)
         this.sections.set(id, result)
         this.currentSectionId = undefined
         return result
       } catch (error) {
+        const repair = `${prompt}\nFailed draft:\n${response}\nRepair validation error: ${error instanceof Error ? error.message : String(error)}\nReturn the corrected section OWT only.`
+        this.failures.set(id, repair)
         if (attempt > this.repairRetries) {
           this.onStage({ kind: 'error', sectionId: id, message: error instanceof Error ? error.message : String(error) })
           throw error
@@ -316,7 +376,7 @@ export class FullCompositionWorkflow {
         this.onStage({ kind: 'repairing', sectionId: id, attempt })
         response = await this.transport(
           'repair',
-          `${sectionPrompt(this.templates, this.planValue, section)}\nRepair validation error: ${error instanceof Error ? error.message : String(error)}\nReturn the corrected section OWT only.`,
+          repair,
           this.controller?.signal,
           (text) => this.onStream({ phase: 'repair', sectionId: id, text }),
           (text) => this.onStream({ phase: 'repair', sectionId: id, text, kind: 'reasoning' }),
@@ -339,12 +399,32 @@ export class FullCompositionWorkflow {
 
   async run(instruction: string): Promise<{ plan: CompositionPlan; owt: string; analysis: FullCompositionAnalysis }> {
     try {
-      const plan = await this.createPlan(instruction)
-      for (const section of plan.sections) { if (this.controller?.signal.aborted) throw abortedError(); await this.composeSection(section.id) }
+      await this.createPlan(instruction)
+      this.controller?.signal.throwIfAborted()
+    } catch (error) {
+      this.reportFailure(error)
+      throw error
+    }
+    return this.resume()
+  }
+
+  private reportFailure(error: unknown): void {
+    if (error instanceof Error && error.name === 'AbortError') this.onStage({ kind: 'cancelled' })
+    else this.onStage({ kind: 'error', message: error instanceof Error ? error.message : String(error), sectionId: this.currentSectionId })
+  }
+
+  async resume(): Promise<ReturnType<FullCompositionWorkflow['finalize']>> {
+    if (!this.planValue) throw new Error('composition plan has not been created')
+    if (this.controller?.signal.aborted) this.controller = new AbortController()
+    try {
+      for (const section of this.planValue.sections) {
+        if (this.controller?.signal.aborted) throw abortedError()
+        if (!this.sections.has(section.id)) await this.composeSection(section.id)
+      }
+      this.controller?.signal.throwIfAborted()
       return this.finalize()
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') this.onStage({ kind: 'cancelled' })
-      else this.onStage({ kind: 'error', message: error instanceof Error ? error.message : String(error), sectionId: this.currentSectionId })
+      this.reportFailure(error)
       throw error
     }
   }

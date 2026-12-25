@@ -182,6 +182,7 @@ export async function sendAiProviderRequest(request: AiProviderRequest, options:
   return fetcher(request.endpoint, {
     method: request.method ?? 'POST',
     headers: request.headers,
+    redirect: 'error',
     body: request.body === undefined ? undefined : JSON.stringify(request.body),
     signal: options.signal,
   })

@@ -14,7 +14,7 @@ The phase-1 spec mandates five separations, and the code follows them:
    Swapping the synth never touches the input path.
 2. **The domain model is separated from the UI.** All music logic lives in
    `src/domain/` and is framework-free: no DOM, no AudioContext, no BunDesk.
-   The GUI is a thin orchestration layer in `src/web/`.
+   The GUI coordinates playback, dialogs and editor state in `src/web/`.
 3. **CLI and MCP share one service; the GUI composes domain modules directly.**
    `OpusWeaveService` (`src/domain/services/opusweave-service.ts`) is the single
    Node-side entry point for creating, inspecting, validating and rendering.
@@ -45,7 +45,7 @@ src/build.ts       Single-file binary via bundesk; the AudioWorklet processor
                    served at /spessasynth_processor.min.js.
 src/build-web.ts   Static browser build emitted to dist/pages for GitHub Pages.
 src/domain/
-  ai/              Multi-protocol streaming adapters, live Sketch generation,
+  ai/              Multi-protocol streaming adapters, reviewable Sketch generation,
                    plain-text sectional Full Composition and AI improvisation.
   composition/     CompositionSpec types, runtime validation, TempoMap and
                    deterministic English/Pinyin musical typing.
@@ -115,6 +115,15 @@ quantized, and one `Melody` track is emitted. The importer reports discarded
 notes and ignored events. OWT does not store exact takes or promise MIDI
 round-trip fidelity.
 
+### Draft and time boundaries
+
+The editor receives only approved AI candidates through a single undoable edit.
+The draft state compares the original text before applying. Preview uses a
+disposable piano player. FullCompositionWorkflow owns validated in-memory
+sections and resumes at the first gap. A MeasureIndex lazily computes boundaries
+for each parse or serialization. Immutable playback maps have weakly held
+per-track indexes, discarded with the source revision.
+
 ### Track mute = event stripping, not synth hacks
 
 The sequencer plays whole files, and spessasynth's channel-mute API is not
@@ -123,7 +132,12 @@ midi-import.ts`) copies the `BasicMIDI`, strips the muted tracks' events
 (keeping the end-of-track marker), and re-serializes — pure, testable, and
 independent of private synthesizer internals.
 
-### Recording exports Type 0 with fixed tempo
+### Recording library exports Type 0 with fixed tempo
+
+The GUI does not start a general recording. The live duet uses
+RealtimeImprovSession to collect human input and scheduled AI notes. Review
+exports played notes as an independent OWT draft. LiveOwtTranscriber remains
+available for incremental transcription in the domain layer.
 
 `MidiRecorder` timestamps events with high-precision deltas; `takeToMidi`
 writes a Type 0 SMF at the recorder's fixed tempo (480 ppq, 120 BPM default)

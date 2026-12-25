@@ -47,3 +47,10 @@ describe('score view models', () => {
     expect(jianpu).toContain('1=C')
   })
 })
+
+test('multi-bar trailing silence reserves space on synchronized timelines', () => {
+  const score = parseOwtOrThrow('owt 0.1 score\nmeter 1:1 4/4\nmeter 2:1 3/4\ntrack "T" channel=1\n| R:4 | R:6 |\nend')
+  const bars = buildScoreViewModel(score).tracks[0]!.measures
+  expect(bars.map(bar => bar.quarterLength)).toEqual([4, 3, 3])
+  expect(bars[1]!.events[0]!.beat).toBe(0)
+})

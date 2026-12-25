@@ -1,5 +1,7 @@
 import type { KeyDirective, MeterDirective, OwtScore } from './ast.ts'
-import { rationalToNumber } from './rational.ts'
+import { MeasureIndex } from './measure-index.ts'
+import { scoreEnd } from './streaming.ts'
+import { rationalToNumber, compareRational } from './rational.ts'
 
 export interface ScoreViewEvent {
   playbackId: string
@@ -43,23 +45,12 @@ function meterAtMeasure(measure: number, meters: readonly MeterDirective[]): Met
   return current
 }
 
-function locateQuarter(quarter: number, meters: readonly MeterDirective[]): { measure: number; beat: number; meter: MeterDirective } {
-  let start = 0
-  for (let measure = 1; measure < 10000; measure++) {
-    const meter = meterAtMeasure(measure, meters)
-    const length = meter.numerator * 4 / meter.denominator
-    if (quarter < start + length - 1e-9) return { measure, beat: quarter - start, meter }
-    start += length
-  }
-  const meter = meterAtMeasure(1, meters)
-  return { measure: 1, beat: quarter, meter }
-}
-
 export function buildScoreViewModel(score: OwtScore): ScoreViewModel {
   const initialMeter = meterAtMeasure(1, score.meters)
   const initialKey = score.keys[0] ?? ({ tonic: 'C', mode: 'major' } as KeyDirective)
   const tracks: ScoreViewTrack[] = []
-  let maximumMeasure = 1
+  const measures = new MeasureIndex(score.meters)
+  const maximumMeasure = Math.max(1, measures.barsUntil(scoreEnd(score)))
 
   for (let trackIndex = 0; trackIndex < score.tracks.length; trackIndex++) {
     const track = score.tracks[trackIndex]!
@@ -68,7 +59,9 @@ export function buildScoreViewModel(score: OwtScore): ScoreViewModel {
       const event = track.events[eventIndex]!
       if (event.kind !== 'note' && event.kind !== 'rest') continue
       const at = rationalToNumber(event.at)
-      const position = locateQuarter(at, score.meters)
+      const next = measures.barsUntil(event.at)
+      const number = compareRational(measures.start(next), event.at) === 0 ? next + 1 : next
+      const position = { measure: number, beat: at - rationalToNumber(measures.start(number - 1)), meter: meterAtMeasure(number, score.meters) }
       const duration = rationalToNumber(event.duration)
       const measure = byMeasure.get(position.measure) ?? {
         number: position.measure,
@@ -86,7 +79,6 @@ export function buildScoreViewModel(score: OwtScore): ScoreViewModel {
         beat: position.beat,
       })
       byMeasure.set(position.measure, measure)
-      maximumMeasure = Math.max(maximumMeasure, position.measure)
     }
     tracks.push({ name: track.name, measures: [...byMeasure.values()].sort((left, right) => left.number - right.number) })
   }

@@ -171,8 +171,17 @@ describe('lossy MIDI melody extraction', () => {
     const notes = extracted.score.tracks[0]!.events.filter((event) => event.kind === 'note')
     expect(notes[0]).toMatchObject({ at: { numerator: 0, denominator: 1 }, duration: { numerator: 1, denominator: 2 } })
     expect(notes[1]).toMatchObject({ at: { numerator: 1, denominator: 2 }, duration: { numerator: 1, denominator: 2 } })
+    expect(parseOwtOrThrow(extracted.text).tracks[0]!.events.at(-1)?.kind).toBe('rest')
+    expect(compileScoreText(extracted.text).spec.durationBeats).toBe(4)
     expect(extracted.report.ignoredEvents).toBe(2)
     expect(extracted.text).not.toContain('<cc')
     expect(extracted.text).not.toContain('<bend')
   })
+})
+
+test('canonical bytes for long tracks and a meter change, with shared measure offsets', () => {
+  const bars = '| R:4 |\n'.repeat(256) + '| R:3 |\n'.repeat(256)
+  const golden = 'owt 0.1 score\n\nppq 480\nmeter 1:1 4/4\nmeter 257:1 3/4\ntempo 1:1 120\n\n'
+    + [1, 2].map(channel => `track "T${channel}" channel=${channel} program=0 velocity=88\n\n${bars}`).join('\n') + '\nend\n'
+  expect(serializeScore(parseOwtOrThrow(golden))).toBe(golden)
 })

@@ -1,3 +1,5 @@
+import { DraftPreview, DraftValidationError, ScoreDraft, lineDiff, requestDraft, selectionInstruction, type EditRange } from './state/ai-draft.ts'
+import { AI_CONFIG_KEY, AiCredentials, credentialScope, publicConfig, loadPublicConfig } from './state/ai-credentials.ts'
 /**
  * OpusWeave browser app — orchestrates the engine, WebMIDI manager,
  * recorder, mapping engine and MIDI learn. No layer reaches into
@@ -44,7 +46,7 @@ import { scoreFileKind } from './open-file.ts'
 import { nextThemePreference, normalizeThemePreference, resolveTheme, type ThemePreference } from './theme.ts'
 import { decodeOwtHash, encodeOwtHash } from './owt-url-state.ts'
 import { createFullCompositionWorkflow } from './controllers/composition-controller.ts'
-import type { FullCompositionStage, FullCompositionStreamUpdate } from '../domain/ai/full-composition.ts'
+import type { FullCompositionAnalysis, FullCompositionStage, FullCompositionStreamUpdate } from '../domain/ai/full-composition.ts'
 import { repairCommonOwtErrors } from '../domain/owt/repair.ts'
 import { attachSourceHover, describeOwtSourceToken, type SourceHoverField } from './views/source-hover-view.ts'
 import { computerInputKey, computerKeyLabel, computerKeyWidth, keyboardSectionsForLayout } from './keyboard/layout-view-model.ts'
@@ -309,8 +311,6 @@ const owtEditor = $<HTMLTextAreaElement>('owt-editor')
 const owtHighlight = $<HTMLElement>('owt-highlight')
 const owtEditorShell = document.querySelector<HTMLElement>('.owt-editor-shell')!
 let owtLexicalTokens: OwtLexicalRange[] = []
-let aiEditorStreaming = false
-let owtStreamingHighlightText: Text | undefined
 let owtPlaybackTokens: OwtPlaybackToken[] = []
 let owtPlaybackRanges: OwtSourceRange[] = []
 let owtActiveRangeKey = ''
@@ -372,6 +372,7 @@ let activeScoreView: ScoreViewId = 'owt'
 let owtRevision = 0
 let timelineOwtRevision = -1
 function rebuildScoreCursorMap(): boolean {
+  if (owtPlaybackTokens.length) return true
   const result = parseOwt(owtEditor.value)
   if (!result.document) return false
   owtPlaybackTokens = buildOwtPlaybackMap(owtEditor.value, result.document)
@@ -381,7 +382,9 @@ function rebuildScoreCursorMap(): boolean {
 function setScoreCursor(seconds: number, reveal = false): void {
   if (owtPlaybackTokens.length === 0 && !rebuildScoreCursorMap()) return
   scoreCursorSeconds = Math.max(0, seconds)
-  scoreCursorTokens = cursorOwtPlaybackTokens(owtPlaybackTokens, scoreCursorSeconds)
+  const cursors = cursorOwtPlaybackTokens(owtPlaybackTokens, scoreCursorSeconds)
+  if (!reveal && playbackActive && cursors.length === scoreCursorTokens.length && cursors.every((token, i) => token === scoreCursorTokens[i])) return
+  scoreCursorTokens = cursors
   scoreCursorRanges = scoreCursorTokens.map(({ start, end }) => ({ start, end }))
   renderOwtEditorHighlight()
   updateNotationCursorHighlight()
@@ -543,10 +546,6 @@ $('btn-loop-playback').addEventListener('click', () => {
 function syncOwtHighlightScroll(): void {
   owtHighlight.scrollTop = owtEditor.scrollTop
   owtHighlight.scrollLeft = owtEditor.scrollLeft
-  if (aiEditorStreaming) {
-    hideOwtDiagnosticTooltip()
-    return
-  }
   if (owtModalView?.selections[owtModalView.primary]) renderMotionDestinations(owtMotionDestinations(owtSyntaxIndex, owtModalView.selections[owtModalView.primary]!))
   renderOwtDiagnosticLines()
   hideOwtDiagnosticTooltip()
@@ -662,21 +661,9 @@ function renderMotionDestinations(destinations: readonly OwtMotionDestination[])
 }
 
 function renderOwtEditorHighlight(): void {
-  if (aiEditorStreaming) {
-    if (owtStreamingHighlightText?.parentNode !== owtHighlight) {
-      owtStreamingHighlightText = document.createTextNode('')
-      owtHighlight.replaceChildren(owtStreamingHighlightText)
-      $('owt-motion-destinations').replaceChildren()
-      $('owt-diagnostic-lines').replaceChildren()
-    }
-    updateTextNode(owtStreamingHighlightText, owtEditor.value)
-    syncOwtHighlightScroll()
-    return
-  }
   const destinations = owtModalView && owtModalView.selections[owtModalView.primary]
     ? owtMotionDestinations(owtSyntaxIndex, owtModalView.selections[owtModalView.primary]!)
     : []
-  owtStreamingHighlightText = undefined
   owtHighlight.innerHTML = renderOwtHighlight(owtEditor.value, owtPlaybackRanges, owtLexicalTokens, [...modalDecorations(), ...motionDestinationDecorations()])
   renderMotionDestinations(destinations)
   syncOwtHighlightScroll()
@@ -793,7 +780,7 @@ function modalHint(prefix: string): string {
 
 function renderModalStatus(state: ModalEditorViewState): void {
   owtModalView = state
-  if (!aiEditorStreaming && !playbackActive && state.mode !== 'insert' && state.mode !== 'raw') setScoreCursorFromSelections(state.selections)
+  if (!playbackActive && state.mode !== 'insert' && state.mode !== 'raw') setScoreCursorFromSelections(state.selections)
   const mode = $<HTMLButtonElement>('owt-mode')
   mode.textContent = state.mode.toUpperCase()
   mode.className = `owt-mode ${state.mode}`
@@ -823,7 +810,6 @@ const modalEditor = new ModalOwtEditor(
     onChange: () => {
       if (owtPlaybackTokens.length > 0) engine?.stop()
       if (practiceSession) stopPractice()
-      if (aiEditorStreaming) return
       owtRevision++
       scheduleNotationRefresh()
       owtPlaybackTokens = []
@@ -973,12 +959,18 @@ $('btn-improv-toggle').addEventListener('click', () => {
 })
 $('btn-improv-close').addEventListener('click', closeRealtimeImprov)
 $('btn-improv-settings').addEventListener('click', () => { showWorkspacePage('settings'); showSettingsPanel('ai') })
-$('btn-improv-save').addEventListener('click', () => {
+$('btn-improv-save').addEventListener('click', async () => {
+  if (aiBusy || pendingDraft) return
   if (improvSession.active) stopRealtimeImprov(false)
   const now = improvNow()
-  setOwtEditorText(improvScore(improvSession.human(now), improvSession.played(now), improvSession.origin, improvSession.bpm), true)
-  closeRealtimeImprov()
-  validateEditorOwt()
+  try {
+    const draft = await ScoreDraft.generate(modalEditor.text, async () =>
+      improvScore(improvSession.human(now), improvSession.played(now), improvSession.origin, improvSession.bpm))
+    closeRealtimeImprov()
+    reviewDraft(draft)
+  } catch (error) {
+    setStatus('improv-status', String(error), 'err')
+  }
 })
 $('improv-role').addEventListener('change', () => improvSession.requestUpdate())
 $('improv-participation').addEventListener('input', () => {
@@ -1071,7 +1063,7 @@ async function ensureEngine(): Promise<SpessaSynthEngine> {
       if (playing) startPlaybackPositionUpdates()
       else {
         const position = engine?.getPlaybackPosition()
-        if (position && position.duration > 0) setScoreCursor(position.seconds)
+        if (!improvSession.active && position && position.duration > 0) setScoreCursor(position.seconds)
         stopPlaybackPositionUpdates()
       }
     },
@@ -1110,7 +1102,7 @@ function renderPlaybackPosition(time: number, duration: number): void {
   $<HTMLProgressElement>('header-playback-progress').value = duration > 0 ? (time / duration) * 1000 : 0
   $<HTMLSpanElement>('playback-time').textContent = `${fmtTime(time)} / ${fmtTime(duration)}`
   updateTimelinePlayhead(time, duration)
-  updateOwtPlaybackHighlight(time, duration)
+  if (!improvSession.active) updateOwtPlaybackHighlight(time, duration)
 }
 
 function startPlaybackPositionUpdates(): void {
@@ -2429,7 +2421,6 @@ $<HTMLSelectElement>('computer-layout').addEventListener('change', (event) => {
   setComputerKeyboardLayout((event.target as HTMLSelectElement).value as BuiltinComputerLayoutId)
 })
 
-const AI_CONFIG_KEY = 'opusweave.ai.config'
 const AI_USAGE_SESSION_KEY = 'opusweave.ai.usage.session.v2'
 const AI_BILLING_CURRENCY_PREFERENCE_KEY = 'opusweave.ai.billing-currency'
 
@@ -2451,11 +2442,31 @@ let aiBillingCurrencyDetectionPending = false
 let aiBillingCurrencyDetectionTimer: number | undefined
 let aiBillingCurrencyDetectionSequence = 0
 let managedQuota: ManagedQuota | undefined
+const credentials = new AiCredentials(window.localStorage)
+const rememberKey = $<HTMLInputElement>('ai-remember-key')
+const keyInput = $<HTMLInputElement>('ai-api-key')
+function currentScope(): string {
+  return credentialScope($<HTMLSelectElement>('ai-provider').value, $<HTMLInputElement>('ai-endpoint').value.trim())
+}
+function selectCredentials(): void {
+  aiDiscoveryController?.abort()
+  sketchController?.abort()
+  keyInput.value = ''
+  keyInput.type = 'password'
+  $('btn-ai-key-visibility').textContent = t('settings.show')
+  rememberKey.checked = false
+  try {
+    keyInput.value = credentials.select(currentScope())
+    rememberKey.checked = credentials.remembered
+  } catch {
+    renderSettingsSaveState('settings.saveError', 'is-error')
+  }
+}
 
 function storedAiConfig(): OwtAiConfig {
   const defaults = defaultOwtAiPromptTemplates(getLocale())
   try {
-    const stored = JSON.parse(window.localStorage.getItem(AI_CONFIG_KEY) ?? '{}') as Partial<OwtAiConfig>
+    const stored = loadPublicConfig(window.localStorage) as Partial<OwtAiConfig>
     const config: OwtAiConfig = {
       ...DEFAULT_OWT_AI_CONFIG,
       ...stored,
@@ -2464,13 +2475,6 @@ function storedAiConfig(): OwtAiConfig {
       promptTemplates: { ...defaults, ...stored.promptTemplates },
     }
     config.model = currentDeepSeekModel(config.baseUrl, config.model)
-    if (isManagedProviderBaseUrl(config.baseUrl)) {
-      config.apiKey = undefined
-      if ('apiKey' in stored) {
-        delete stored.apiKey
-        window.localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(stored))
-      }
-    }
     return config
   } catch {
     return {
@@ -2509,6 +2513,7 @@ function inferAiProvider(config: Pick<OwtAiConfig, 'baseUrl' | 'protocol'>): AiP
 function renderAiProviderUi(provider: AiProviderChoice): void {
   const local = provider === 'ollama' || provider === 'llamacpp'
   const managed = provider === 'managed' || isManagedProviderBaseUrl($<HTMLInputElement>('ai-endpoint').value)
+  $('ai-key-actions').hidden = local || managed
   $('ai-api-key-field').hidden = local || managed
   $('ai-protocol-field').hidden = managed || provider !== 'custom'
   $<HTMLButtonElement>('btn-ai-refresh-models').hidden = false
@@ -2532,6 +2537,7 @@ function applyAiProviderPreset(provider: AiProviderChoice): void {
     }
   }
   renderAiProviderUi(provider)
+  selectCredentials()
 }
 
 function formatManagedQuotaAmount(value: number): string {
@@ -2634,15 +2640,16 @@ function currentAiModelId(): string {
   )
 }
 
-function renderAiConfig(config: OwtAiConfig): void {
-  const provider = inferAiProvider(config)
+function renderAiConfig(config: OwtAiConfig & { provider?: AiProviderChoice }): void {
   const managed = isManagedProviderBaseUrl(config.baseUrl)
+  const provider = managed ? 'managed' : config.provider ?? inferAiProvider(config)
   $<HTMLInputElement>('ai-endpoint').value = config.baseUrl
   if (managed) renderAiModelOptions([{ id: MANAGED_PROVIDER.defaultModelId, name: t('ai.managedModel') }], config.model)
   else setAiModelValue(config.model)
-  $<HTMLInputElement>('ai-api-key').value = managed ? '' : config.apiKey ?? ''
   $<HTMLSelectElement>('ai-protocol').value = managed ? MANAGED_PROVIDER.protocol : config.protocol ?? 'auto'
   $<HTMLSelectElement>('ai-provider').value = provider
+  renderAiProviderUi(provider)
+  selectCredentials()
   $<HTMLSelectElement>('ai-thinking-mode').value = config.thinkingMode ?? ''
   $<HTMLSelectElement>('ai-reasoning-effort').value = config.reasoningEffort ?? ''
   $<HTMLInputElement>('ai-temperature').value = config.temperature === undefined ? '' : String(config.temperature)
@@ -2680,14 +2687,15 @@ function currentAiPromptTemplates(): OwtAiPromptTemplates {
   }
 }
 
-function currentAiConfig(): OwtAiConfig {
+function currentAiConfig(): OwtAiConfig & { provider: AiProviderChoice } {
   const thinkingMode = $<HTMLSelectElement>('ai-thinking-mode').value
   const reasoningEffort = $<HTMLSelectElement>('ai-reasoning-effort').value
   const baseUrl = $<HTMLInputElement>('ai-endpoint').value.trim()
   return {
+    provider: $<HTMLSelectElement>('ai-provider').value as AiProviderChoice,
     baseUrl,
     model: currentAiModelId(),
-    apiKey: isManagedProviderBaseUrl(baseUrl) ? undefined : $<HTMLInputElement>('ai-api-key').value || undefined,
+    apiKey: isManagedProviderBaseUrl(baseUrl) ? undefined : credentials.key(currentScope()),
     protocol: $<HTMLSelectElement>('ai-protocol').value as AiProtocol,
     locale: getLocale(),
     thinkingMode: thinkingMode ? thinkingMode as NonNullable<OwtAiConfig['thinkingMode']> : undefined,
@@ -2783,7 +2791,7 @@ function persistAiConfig(): void {
   markSettingsSaving()
   try {
     const config = currentAiConfig()
-    window.localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(config))
+    window.localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(publicConfig(config)))
     updateAiSettingsState()
   } catch {
     window.clearTimeout(settingsSavedTimer)
@@ -2829,6 +2837,7 @@ async function refreshAiModels(): Promise<void> {
   setTranslatedStatus('ai-status', 'ai.modelsLoading', {}, 'warn')
   try {
     const discovery = await discoverAiModels(config, aiTransport(controller.signal, config))
+    if (controller.signal.aborted || currentAiConfig().baseUrl !== config.baseUrl) return
     renderAiModelOptions(discovery.models, currentAiModelId())
     if ((config.protocol ?? 'auto') === 'auto') $<HTMLSelectElement>('ai-protocol').value = discovery.protocol
     persistAiConfig()
@@ -3219,8 +3228,9 @@ function applyDirectorySelection(): void {
   if (!provider || !model) return
   const choice = directoryProviderChoice(provider.id)
   $<HTMLSelectElement>('ai-provider').value = choice
-  renderAiProviderUi(choice)
   $<HTMLInputElement>('ai-endpoint').value = provider.api
+  renderAiProviderUi(choice)
+  selectCredentials()
   $<HTMLSelectElement>('ai-protocol').value = provider.protocol
   renderAiModelOptions(provider.models, model.id)
   persistAiConfig()
@@ -3289,58 +3299,68 @@ function setAiBusy(busy: boolean): void {
   updateRealtimeImprovUi()
 }
 
-function createAiEditorStream(): { update: (text: string) => void; finish: (text: string) => void; cancel: () => void } {
-  let frame = 0
-  let pending = ''
-  let recordInitialState = true
-  let active = false
-  let settled = false
-  const render = (final = false): void => {
-    frame = 0
-    const scrollTop = owtEditor.scrollTop
-    const scrollLeft = owtEditor.scrollLeft
-    aiEditorStreaming = !final
-    active ||= !final
-    const appended = modalEditor.setStreamText(pending, recordInitialState)
-    recordInitialState = false
-    if (!appended) {
-      owtEditor.scrollTop = scrollTop
-      owtEditor.scrollLeft = scrollLeft
-      syncOwtHighlightScroll()
-    }
-    if (final && owtModalView?.mode !== 'raw') selectSemanticAt(0)
+const draftDialog = $<HTMLDialogElement>('ai-draft')
+const preview = new DraftPreview()
+let pendingDraft: ScoreDraft | undefined
+let sketchController: AbortController | undefined
+
+function reviewDraft(draft: ScoreDraft, analysis?: FullCompositionAnalysis): void {
+  pendingDraft = draft
+  $('draft-scope').textContent = draft.range ? t('draft.range', { ...draft.range }) : t('draft.whole')
+  const diff = lineDiff(draft.source, draft.text)
+  $('draft-diff').textContent = diff || t('draft.same')
+  $('draft-status').textContent = draft.source === modalEditor.text ? '' : t('draft.stale')
+  $<HTMLButtonElement>('draft-apply').disabled = !diff || draft.source !== modalEditor.text
+  const report = $('draft-analysis')
+  report.hidden = !analysis
+  if (analysis) {
+    const flag = (value: boolean | null) => t(value === null ? 'draft.unknown' : value ? 'draft.yes' : 'draft.no')
+    report.textContent = [t('draft.metrics', {
+      bars: analysis.bars, targetBars: analysis.targetBars, seconds: analysis.durationSeconds.toFixed(1),
+      target: analysis.targetDurationSeconds, tempo: flag(analysis.tempoMatchesPlan), density: flag(analysis.climaxDensityIncreased),
+    }), ...analysis.sections.map(s => `${s.id}  ${s.bars}/${s.targetBars}   ${s.durationSeconds.toFixed(1)} s`)].join('\n')
   }
-  return {
-    update: (text) => {
-      if (settled) return
-      pending = text
-      if (!frame) frame = requestAnimationFrame(() => render())
-    },
-    finish: (text) => {
-      if (settled) return
-      if (frame) cancelAnimationFrame(frame)
-      pending = text
-      render(true)
-      settled = true
-    },
-    cancel: () => {
-      if (settled) return
-      if (frame) cancelAnimationFrame(frame)
-      frame = 0
-      if (active) {
-        const scrollTop = owtEditor.scrollTop
-        const scrollLeft = owtEditor.scrollLeft
-        aiEditorStreaming = false
-        modalEditor.setStreamText(owtEditor.value)
-        owtEditor.scrollTop = scrollTop
-        owtEditor.scrollLeft = scrollLeft
-        syncOwtHighlightScroll()
-        if (owtModalView?.mode !== 'raw') selectSemanticAt(0)
-      }
-      settled = true
-    },
-  }
+  draftDialog.showModal()
 }
+
+$('draft-preview').addEventListener('click', async () => {
+  const draft = pendingDraft
+  if (!draft) return
+  try {
+    const player = new SpessaSynthEngine(undefined, new URL('./spessasynth_processor.min.js', document.baseURI).href)
+    await preview.start(draft, player, async () => {
+      player.setMasterVolume($<HTMLInputElement>('master-volume').valueAsNumber / 100)
+      const sink = $<HTMLSelectElement>('audio-output-select').value
+      if (sink && player.supportsAudioOutputSelection()) await player.setAudioOutput(sink)
+      const response = await fetch(freePianoSoundFontUrl)
+      if (!response.ok) throw new Error('Piano HTTP ' + response.status)
+      await player.loadSoundBank(await response.arrayBuffer(), 'FreePiano mda Piano')
+    })
+  } catch (error) {
+    if (pendingDraft === draft) $('draft-status').textContent = String(error)
+  }
+})
+$('draft-stop').addEventListener('click', () => preview.stop())
+$('draft-save').addEventListener('click', () => {
+  if (pendingDraft) downloadText(pendingDraft.text, 'draft.owt')
+})
+$('draft-discard').addEventListener('click', () => draftDialog.close())
+$('draft-apply').addEventListener('click', () => {
+  if (!pendingDraft?.apply(modalEditor)) {
+    $('draft-status').textContent = t('draft.stale')
+    return
+  }
+  window.clearTimeout(selectionPlaybackTimer)
+  draftDialog.close()
+  validateCurrentOwt()
+  setAiComposeState('success')
+  setTranslatedStatus('ai-status', 'ai.applied', {}, 'ok')
+})
+draftDialog.addEventListener('close', () => {
+  preview.stop()
+  pendingDraft = undefined
+  modalEditor.focus()
+})
 
 type AiReasoningStream = {
   begin: () => void
@@ -3481,42 +3501,86 @@ function clearAiReasoningStream(): void {
   activeAiReasoningStream = undefined
 }
 
-async function applyAiRequest(request: OwtAiRequest, statusKey: string, statusValues: TranslationValues = {}): Promise<boolean> {
+// Render cumulative model output independently of the editable document. Keep
+// rejected output available for inspection even when strict compilation fails.
+const draftStream = $<HTMLDetailsElement>('ai-draft-stream')
+const draftOutput = $('ai-draft-output')
+const draftOutputText = document.createTextNode('')
+draftOutput.append(draftOutputText)
+let draftFrame = 0
+let pendingOutput = ''
+
+function flushDraftOutput(): void {
+  draftFrame = 0
+  const follow = shouldFollowScrollEnd(draftOutput.scrollTop, draftOutput.clientHeight, draftOutput.scrollHeight)
+  updateTextNode(draftOutputText, pendingOutput)
+  draftStream.hidden = !pendingOutput
+  if (follow) draftOutput.scrollTop = draftOutput.scrollHeight
+}
+
+function streamDraftOutput(text: string): void {
+  pendingOutput = text
+  if (!draftFrame) draftFrame = requestAnimationFrame(flushDraftOutput)
+}
+
+function finishDraftOutput(keep: boolean): void {
+  cancelAnimationFrame(draftFrame)
+  if (!keep) pendingOutput = ''
+  flushDraftOutput()
+}
+
+async function applyAiRequest(request: OwtAiRequest, statusKey: string, statusValues: TranslationValues = {},
+  range?: EditRange, prepare?: () => Promise<OwtAiRequest['attachments']>,
+): Promise<boolean> {
+  if (aiBusy || pendingDraft) return false
   if (improvSession.active) stopRealtimeImprov(false)
   persistAiConfig()
   setAiComposeState('working')
   setAiBusy(true)
   const composeTask = request.task === 'score-media' ? 'media' as const : 'prompt' as const
   let composeError: string | undefined
+  let diagnostic: string | undefined
   workspaceStore.update({ activity: { kind: 'compose', task: composeTask } })
   renderAiActivity()
   setTranslatedStatus('ai-status', statusKey, statusValues, 'warn')
-  const stream = createAiEditorStream()
+  const controller = new AbortController()
+  sketchController = controller
+  finishDraftOutput(false)
   const reasoningStream = beginAiReasoningStream()
-  clearOwtPlaybackContext()
   try {
-    const config = currentAiConfig()
-    const text = await createOwtWithAi(config, request, {
-      ...aiTransport(undefined, config),
-      onUpdate: stream.update,
-      onReasoningUpdate: reasoningStream.update,
-    })
-    stream.finish(text)
-    const document = validateEditorOwt()
-    setTranslatedStatus('ai-status', 'ai.applied', {}, 'ok')
-    setAiComposeState('success')
-    if (document) await playOwtRange()
+    const draft = await requestDraft(modalEditor.text, currentAiConfig(), request, {
+      ...aiTransport(controller.signal), onUpdate: streamDraftOutput, onReasoningUpdate: reasoningStream.update,
+    }, range, prepare)
+    controller.signal.throwIfAborted()
+    reviewDraft(draft)
+    setAiComposeState('idle')
+    setStatus('ai-status', t('draft.title'), 'ok')
     return true
   } catch (error) {
-    composeError = error instanceof Error ? error.message : String(error)
-    setTranslatedStatus('ai-status', 'ai.error', { error: composeError }, 'err')
-    setAiComposeState('error')
+    if (controller.signal.aborted) {
+      setAiComposeState('idle')
+      setStatus('ai-status', '')
+    } else if (error instanceof DraftValidationError) {
+      diagnostic = error.message
+      if (!pendingOutput) streamDraftOutput(error.text)
+      draftStream.open = true
+      setAiComposeState('success')
+      setTranslatedStatus('ai-status', 'draft.invalid', { error: diagnostic }, 'warn')
+    } else {
+      const message = error instanceof Error ? error.message : String(error)
+      composeError = message
+      setTranslatedStatus('ai-status', 'ai.error', { error: message.includes('outside the selected range') ? t('draft.outside') : message }, 'err')
+      setAiComposeState('error')
+    }
     return false
   } finally {
-    stream.cancel()
+    sketchController = undefined
+    finishDraftOutput(!!composeError || !!diagnostic)
     finishAiReasoningStream(reasoningStream)
     setAiBusy(false)
-    workspaceStore.update({ activity: composeError ? { kind: 'compose', task: composeTask, error: composeError } : { kind: 'idle' } })
+    workspaceStore.update({ activity: composeError || diagnostic
+      ? { kind: 'compose', task: composeTask, error: composeError, diagnostic }
+      : { kind: 'idle' } })
     renderAiActivity()
   }
 }
@@ -3688,17 +3752,36 @@ $('ai-model-custom').addEventListener('input', () => { persistAiConfig(); update
 for (const id of ['ai-temperature', 'ai-top-p', 'ai-max-tokens', 'ai-thinking-budget']) {
   $(id).addEventListener('input', persistAiConfig)
 }
-for (const id of ['ai-endpoint', 'ai-api-key']) {
-  $(id).addEventListener('input', () => {
-    persistAiConfig()
-    updateRealtimeImprovUi()
-    scheduleAiModelDiscovery()
+$('ai-endpoint').addEventListener('input', () => {
+  selectCredentials()
+  persistAiConfig()
+  updateRealtimeImprovUi()
+  scheduleAiModelDiscovery()
+  scheduleAiBillingCurrencyDetection()
+  renderAiProviderUi($<HTMLSelectElement>('ai-provider').value as AiProviderChoice)
+  applyModelMetadataFromCurrent()
+  renderAiActivity()
+})
+function updateCredential(): void {
+  aiDiscoveryController?.abort()
+  sketchController?.abort()
+  try {
+    credentials.update(currentScope(), keyInput.value, rememberKey.checked)
     scheduleAiBillingCurrencyDetection()
-    renderAiProviderUi($<HTMLSelectElement>('ai-provider').value as AiProviderChoice)
     applyModelMetadataFromCurrent()
     renderAiActivity()
-  })
+    persistAiConfig()
+  } catch {
+    renderSettingsSaveState('settings.saveError', 'is-error')
+  }
 }
+keyInput.addEventListener('input', () => { updateCredential(); scheduleAiModelDiscovery() })
+rememberKey.addEventListener('change', updateCredential)
+$('ai-forget-key').addEventListener('click', () => {
+  keyInput.value = ''
+  rememberKey.checked = false
+  updateCredential()
+})
 for (const id of ['ai-template-system', 'ai-template-prompt', 'ai-template-media', 'ai-template-improvise', 'ai-template-full-plan', 'ai-template-full-section']) {
   $(id).addEventListener('input', persistAiConfig)
 }
@@ -3903,11 +3986,40 @@ const aiComposeForm = $<HTMLFormElement>('ai-compose-form')
 const aiPrompt = $<HTMLTextAreaElement>('ai-prompt')
 let fullCompositionWorkflow: ReturnType<typeof createFullCompositionWorkflow> | undefined
 
-function applyFullCompositionResult(owt: string, updateEditor = true): void {
-  if (updateEditor) setOwtEditorText(owt, true)
-  validateCurrentOwt()
-  aiComposeDialog.close()
-  setAiComposeState('success')
+let compositionSource = ''
+let resumable = false
+
+async function composeDraft(instruction?: string): Promise<void> {
+  if (aiBusy || pendingDraft) return
+  if (improvSession.active) stopRealtimeImprov(false)
+  if (instruction !== undefined) {
+    compositionSource = modalEditor.text
+    const { signal: _timeout, ...usage } = aiTransport()
+    fullCompositionWorkflow = createFullCompositionWorkflow(currentAiConfig, usage, renderFullCompositionStage, renderFullCompositionStream)
+  }
+  const workflow = fullCompositionWorkflow
+  if (!workflow) return
+  resumable = false
+  setAiComposeState('working')
+  setAiBusy(true)
+  finishDraftOutput(false)
+  let failed = false
+  const reasoning = beginAiReasoningStream()
+  try {
+    const result = await (instruction === undefined ? workflow.resume() : workflow.run(instruction))
+    const draft = await ScoreDraft.generate(compositionSource, async () => result.owt)
+    reviewDraft(draft, result.analysis)
+    setAiComposeState('idle')
+  } catch (error) {
+    failed = !(error instanceof Error && error.name === 'AbortError')
+    resumable = !!workflow.plan
+    setAiComposeState(error instanceof Error && error.name === 'AbortError' ? 'idle' : 'error')
+    setStatus('ai-status', String(error), 'err')
+  } finally {
+    finishDraftOutput(failed)
+    finishAiReasoningStream(reasoning)
+    setAiBusy(false)
+  }
 }
 
 type AiActivityStepState = 'done' | 'active' | 'pending' | 'failed'
@@ -3984,17 +4096,6 @@ function fullCompositionStageText(stage: CompositionWorkflowState): string {
   }
 }
 
-function retryFullCompositionSection(sectionId: string): void {
-  const reasoningStream = beginAiReasoningStream()
-  void fullCompositionWorkflow!.composeSection(sectionId).then(() => {
-    applyFullCompositionResult(fullCompositionWorkflow!.finalize().owt)
-  }).catch((error: unknown) => {
-    setStatus('ai-status', error instanceof Error ? error.message : String(error), 'err')
-  }).finally(() => {
-    finishAiReasoningStream(reasoningStream)
-  })
-}
-
 function renderFullCompositionStepper(stage: CompositionWorkflowState): void {
   const plan = fullCompositionWorkflow?.plan
   const title = $('ai-activity-title')
@@ -4017,7 +4118,7 @@ function renderFullCompositionStepper(stage: CompositionWorkflowState): void {
       : current === section.id
         ? (stage.kind === 'error' ? 'failed' : 'active')
         : 'pending'
-    const onRetry = state === 'failed' ? () => retryFullCompositionSection(section.id) : undefined
+    const onRetry = state === 'failed' ? () => void composeDraft() : undefined
     steps.push({ key: `section:${section.id}`, text: section.name, state, onRetry })
   }
   steps.push({ key: 'assemble', text: t('ai.activity.assemble'), state: stage.kind === 'assembling' || stage.kind === 'validating' ? 'active' : stage.kind === 'complete' ? 'done' : 'pending' })
@@ -4068,10 +4169,11 @@ function renderAiActivity(): void {
     case 'compose': {
       const status = $('ai-activity-status')
       $('ai-activity-title').textContent = activity.task === 'media' ? t('ai.activity.media') : t('ai.compose')
-      status.textContent = activity.error ? t('ai.error', { error: activity.error }) : t('ai.composing')
+      status.textContent = activity.diagnostic ? t('draft.invalid', { error: activity.diagnostic })
+        : activity.error ? t('ai.error', { error: activity.error }) : t('ai.composing')
       status.classList.toggle('err', Boolean(activity.error))
       stepper.hidden = true
-      cancel.hidden = true
+      cancel.hidden = !!activity.error || !!activity.diagnostic
       break
     }
     case 'full':
@@ -4101,10 +4203,9 @@ function renderFullCompositionStage(stage: FullCompositionStage): void {
 
 function renderFullCompositionStream(update: FullCompositionStreamUpdate): void {
   if (update.kind === 'reasoning') activeAiReasoningStream?.update(update.text)
-  else if (update.phase !== 'plan') activeFullCompositionStream?.update(update.text)
+  else streamDraftOutput(update.text)
 }
 
-let activeFullCompositionStream: ReturnType<typeof createAiEditorStream> | undefined
 const aiManualDialog = $<HTMLDialogElement>('ai-manual-dialog')
 const aiManualForm = $<HTMLFormElement>('ai-manual-form')
 const aiManualPrompt = $<HTMLTextAreaElement>('ai-manual-prompt')
@@ -4175,7 +4276,23 @@ async function copyManualAiPrompt(): Promise<void> {
   }
 }
 
+const selectionOnly = $<HTMLInputElement>('ai-selected')
+const resumeButton = $<HTMLButtonElement>('ai-resume')
+const primaryEditRange = () => owtModalView?.mode === 'raw'
+  ? { start: owtEditor.selectionStart, end: owtEditor.selectionEnd } : modalEditor.primaryRange()
+function updateSelectionChoice(): void {
+  const range = primaryEditRange()
+  selectionOnly.disabled = range.start === range.end || new FormData(aiComposeForm).get('ai-compose-mode') === 'full'
+}
+aiComposeForm.addEventListener('change', updateSelectionChoice)
+resumeButton.addEventListener('click', () => {
+  aiComposeDialog.close()
+  void composeDraft()
+})
 $('btn-ai-compose').addEventListener('click', () => {
+  resumeButton.hidden = !resumable
+  updateSelectionChoice()
+  selectionOnly.checked = !selectionOnly.disabled && (owtModalView?.mode === 'select' || owtModalView?.mode === 'raw')
   aiPrompt.placeholder = chooseAiPromptExample()
   if (aiComposeState !== 'idle') setAiComposeState('idle')
   if (!hasConfiguredAiApi(currentAiConfig())) {
@@ -4187,7 +4304,10 @@ $('btn-ai-compose').addEventListener('click', () => {
 })
 
 $('btn-ai-cancel').addEventListener('click', () => aiComposeDialog.close())
-$('btn-ai-activity-cancel').addEventListener('click', () => fullCompositionWorkflow?.cancel())
+$('btn-ai-activity-cancel').addEventListener('click', () => {
+  if (sketchController) sketchController.abort()
+  else fullCompositionWorkflow?.cancel()
+})
 $('btn-ai-manual-close').addEventListener('click', () => aiManualDialog.close())
 
 aiManualForm.addEventListener('submit', (event) => {
@@ -4208,33 +4328,16 @@ aiComposeForm.addEventListener('submit', (event) => {
   const mode = new FormData(aiComposeForm).get('ai-compose-mode')
   if (mode !== 'full') {
     aiComposeDialog.close()
-    void applyAiRequest({ task: 'prompt', instruction, currentOwt: owtEditor.value }, 'ai.working')
+    const range = primaryEditRange()
+    const limited = selectionOnly.checked && !selectionOnly.disabled
+    const context = selectionInstruction(owtEditor.value, range, limited)
+    void applyAiRequest({ task: 'prompt', instruction: instruction + '\n' + context, currentOwt: owtEditor.value },
+      'ai.working', {}, limited ? range : undefined)
     return
   }
   persistAiConfig()
   aiComposeDialog.close()
-  setAiComposeState('working')
-  setAiBusy(true)
-  setTranslatedStatus('ai-status', 'ai.working', {}, 'warn')
-  activeFullCompositionStream = createAiEditorStream()
-  const reasoningStream = beginAiReasoningStream()
-  clearOwtPlaybackContext()
-  const config = currentAiConfig()
-  fullCompositionWorkflow = createFullCompositionWorkflow(config, { ...aiTransport(undefined, config), onReasoningUpdate: (text) => activeAiReasoningStream?.update(text) }, renderFullCompositionStage, renderFullCompositionStream)
-  void fullCompositionWorkflow.run(instruction).then(({ owt }) => {
-    activeFullCompositionStream?.finish(owt)
-    applyFullCompositionResult(owt, false)
-    setTranslatedStatus('ai-status', 'ai.applied', {}, 'ok')
-  }).catch((error: unknown) => {
-    if (error instanceof Error && error.name === 'AbortError') return
-    setStatus('ai-status', error instanceof Error ? error.message : String(error), 'err')
-    setAiComposeState('error')
-  }).finally(() => {
-    activeFullCompositionStream?.cancel()
-    activeFullCompositionStream = undefined
-    finishAiReasoningStream(reasoningStream)
-    setAiBusy(false)
-  })
+  void composeDraft(instruction)
 })
 
 aiPrompt.addEventListener('input', () => aiPrompt.setCustomValidity(''))
@@ -4295,14 +4398,11 @@ interface AiMediaImportOptions {
 
 async function performAiMediaImport(file: File, options: AiMediaImportOptions): Promise<void> {
   setTranslatedStatus('ai-status', 'ai.mediaReading', { file: file.name }, 'warn')
-  const attachments = await mediaFileToAiAttachments(file, options.maxVideoFrames)
   await applyAiRequest({
     task: 'score-media',
     instruction: options.instruction,
     currentOwt: options.includeCurrentScore ? owtEditor.value : '',
-    attachments,
-  }, 'ai.mediaReading', { file: file.name })
-  showScoreView('owt')
+  }, 'ai.mediaReading', { file: file.name }, undefined, () => mediaFileToAiAttachments(file, options.maxVideoFrames))
 }
 
 const aiMediaImportDialog = $<HTMLDialogElement>('ai-media-import-dialog')
@@ -4692,6 +4792,20 @@ function activateComputerMapControl(key: string): boolean {
 }
 
 window.addEventListener('keydown', (ev) => {
+  if ((draftDialog.open || aiComposeDialog.open) && ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+    const action = (draftDialog.open ? draftDialog : aiComposeDialog).querySelector<HTMLButtonElement>(
+      'button[aria-keyshortcuts="Alt+' + CSS.escape(ev.key.toUpperCase()) + '"]')
+    if (action && !action.hidden) {
+      ev.preventDefault()
+      if (!ev.repeat) action.click()
+    }
+  }
+  if (draftDialog.open) return
+  if (ev.key === 'Escape' && aiBusy && !$('btn-ai-activity-cancel').hidden) {
+    ev.preventDefault()
+    $('btn-ai-activity-cancel').click()
+    return
+  }
   const target = ev.target as HTMLElement
   if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key === 'F5') {
     ev.preventDefault()

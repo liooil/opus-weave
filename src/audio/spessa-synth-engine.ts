@@ -302,6 +302,7 @@ export class SpessaSynthEngine implements SynthEngine {
     await this.ensureReady()
     const seq = this.sequencer!
     if (this.ctx.state === 'suspended') await this.ctx.resume()
+    seq.skipToFirstNoteOn = false
     seq.loadNewSongList([{
       binary: this.applyProgramOverrides(data),
       fileName: fileName ?? 'song.mid',

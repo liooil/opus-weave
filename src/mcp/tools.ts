@@ -12,6 +12,7 @@ const TextContent = (text: string) => ({ content: [{ type: 'text' as const, text
 const CompositionSpecSchema = z
   .object({
     title: z.string().optional().describe('Sequence title'),
+    durationBeats: z.number().nonnegative().optional().describe('Score length including silence, in quarter notes'),
     ppq: z.number().int().min(1).max(32767).optional().describe('Ticks per quarter note (default 480)'),
     tempos: z
       .array(z.object({ beat: z.number().min(0), bpm: z.number().positive() }))
@@ -202,12 +203,23 @@ export function registerTools(server: McpServer, service: OpusWeaveService): voi
     async ({ plan, sections }) => TextContent(service.assembleComposition(service.parseCompositionPlan(plan), sections)),
   )
 
-  server.tool(
-    'validate_full_composition',
-    'Analyze structural full-score metrics: duration, bars, ranges, density, repetition, silence, channel conflicts, sections and tempo conformance. It does not judge musical quality.',
-    { plan: z.unknown(), owt: z.string() },
-    async ({ plan, owt }) => TextContent(JSON.stringify(service.analyzeFullComposition(service.parseCompositionPlan(plan), owt))),
-  )
+  server.registerTool('validate_full_composition', {
+    description: 'Measure actual OWT against targets. Section IDs refer to planned bar windows, not musical identity. Null means unavailable.',
+    inputSchema: { plan: z.unknown(), owt: z.string() },
+    outputSchema: {
+      bars: z.number(), durationSeconds: z.number(), targetBars: z.number(), targetDurationSeconds: z.number(), targetDeviationSeconds: z.number(),
+      sectionsPresent: z.array(z.string()), missingSections: z.array(z.string()),
+      sections: z.array(z.object({ id: z.string(), targetBars: z.number(), bars: z.number(), durationSeconds: z.number(),
+        notesPerBar: z.number().nullable(), status: z.enum(['complete', 'partial', 'missing']) })),
+      tracks: z.array(z.object({ name: z.string(), channel: z.number(), program: z.number(), minPitch: z.number().nullable(),
+        maxPitch: z.number().nullable(), notesPerBar: z.number() })),
+      repetitionRatio: z.number().nullable(), longestGlobalSilenceBeats: z.number(), channelProgramConflicts: z.array(z.number()),
+      climaxDensityIncreased: z.boolean().nullable(), tempoMatchesPlan: z.boolean(),
+    },
+  }, async ({ plan, owt }) => {
+    const result = service.analyzeFullComposition(service.parseCompositionPlan(plan), owt)
+    return { ...TextContent(JSON.stringify(result)), structuredContent: { ...result } }
+  })
 
   server.tool(
     'revise_section',

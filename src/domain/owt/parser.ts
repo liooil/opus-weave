@@ -1,3 +1,4 @@
+import { MeasureIndex } from './measure-index.ts'
 import {
   OwtSyntaxError,
   type KeyDirective,
@@ -128,30 +129,6 @@ export function scorePositionToQuarter(position: ScorePosition, meters: MeterDir
   const current = meterAtMeasure(position.measure, meters)
   const beatOffset = addRational(position.beat, rational(-1))
   return addRational(at, multiplyRational(beatOffset, rational(4, current.denominator)))
-}
-
-function isMeasureBoundary(cursor: Rational, meters: MeterDirective[]): boolean {
-  if (compareRational(cursor, ZERO) === 0) return true
-  let at = ZERO
-  for (let measure = 1; measure <= 100000; measure++) {
-    const meter = meterAtMeasure(measure, meters)
-    at = addRational(at, rational(meter.numerator * 4, meter.denominator))
-    const comparison = compareRational(at, cursor)
-    if (comparison === 0) return true
-    if (comparison > 0) return false
-  }
-  return false
-}
-
-function lastTrackCursor(track: OwtScoreTrack): Rational {
-  let cursor = ZERO
-  for (const event of track.events) {
-    if (event.kind === 'note' || event.kind === 'rest') {
-      const end = addRational(event.at, event.duration)
-      if (compareRational(end, cursor) > 0) cursor = end
-    }
-  }
-  return cursor
 }
 
 function validatePosition(
@@ -345,6 +322,13 @@ function parseScore(ctx: ParseContext): OwtScore {
   let currentTrack: OwtScoreTrack | null = null
   let cursor = ZERO
   let sawTrack = false
+  let measures: MeasureIndex | undefined
+  const atBoundary = (): boolean => {
+    measures ??= new MeasureIndex(score.meters)
+    try {
+      return compareRational(measures.start(measures.barsUntil(cursor)), cursor) === 0
+    } catch { return false }
+  }
 
   for (let lineIndex = 1; lineIndex < ctx.lines.length; lineIndex++) {
     const source = stripComment(ctx.lines[lineIndex]!).trim()
@@ -394,6 +378,7 @@ function parseScore(ctx: ParseContext): OwtScore {
         }
         if (compareRational(position.beat, ONE) !== 0) issue(ctx, line, 1, 'score.meter.position', 'meter changes must occur at beat 1')
         score.meters.push({ position, at: ZERO, numerator, denominator })
+        measures = undefined
       } else if (parts[0] === 'tempo') {
         const bpm = Number(parts[2])
         if (!Number.isFinite(bpm) || bpm <= 0 || bpm > 1000) issue(ctx, line, 1, 'score.tempo.range', 'tempo must be greater than 0 and at most 1000 BPM')
@@ -408,7 +393,7 @@ function parseScore(ctx: ParseContext): OwtScore {
       continue
     }
     if (source.startsWith('track ')) {
-      if (currentTrack && !ctx.lenientBars && !isMeasureBoundary(cursor, score.meters)) {
+      if (currentTrack && !ctx.lenientBars && !atBoundary()) {
         issue(ctx, line, 1, 'score.track.incompleteMeasure', `track "${currentTrack.name}" must end on a complete measure boundary`)
       }
       sawTrack = true
@@ -445,7 +430,7 @@ function parseScore(ctx: ParseContext): OwtScore {
 
     for (const token of scoreTokens(source)) {
       if (token.text === '|') {
-        if (!ctx.lenientBars && !isMeasureBoundary(cursor, score.meters)) issue(ctx, line, token.column, 'score.bar.misaligned', 'bar boundary does not match the active meter')
+        if (!ctx.lenientBars && !atBoundary()) issue(ctx, line, token.column, 'score.bar.misaligned', 'bar boundary does not match the active meter')
         continue
       }
       const parsed = parseScoreEvent(token.text, cursor, line, token.column, score.ppq, ctx)
@@ -453,7 +438,7 @@ function parseScore(ctx: ParseContext): OwtScore {
       if (parsed.advance) cursor = addRational(cursor, parsed.advance)
     }
   }
-  if (currentTrack && !ctx.lenientBars && !isMeasureBoundary(cursor, score.meters)) {
+  if (currentTrack && !ctx.lenientBars && !atBoundary()) {
     issue(ctx, ctx.lines.length, 1, 'score.track.incompleteMeasure', `track "${currentTrack.name}" must end on a complete measure boundary`)
   }
 

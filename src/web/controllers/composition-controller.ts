@@ -4,12 +4,15 @@ import { aiRepairRetryCount, applyOwtAiReasoningParameters, buildOwtAiMessages, 
 
 
 export function createFullCompositionWorkflow(
-  config: OwtAiConfig,
+  connection: OwtAiConfig | (() => OwtAiConfig),
   options: OwtAiTransportOptions,
   onStage: (stage: FullCompositionStage) => void,
   onStream: (update: FullCompositionStreamUpdate) => void,
 ): FullCompositionWorkflow {
+  const { baseUrl, autoRepair, retryCount, promptTemplates } = typeof connection === 'function' ? connection() : connection
   return new FullCompositionWorkflow(async (phase, prompt, signal, onUpdate, onReasoningUpdate) => {
+    const config = typeof connection === 'function' ? connection() : connection
+    if (config.baseUrl !== baseUrl) throw new Error('Restore the original composition endpoint to resume')
     const protocol = resolvedAiProtocol(config)
     const systemContent = phase === 'plan'
       ? 'Return the requested plain-text PLAN 0.1 format only. Never return JSON or Markdown.'
@@ -26,7 +29,12 @@ export function createFullCompositionWorkflow(
     body = applyOwtAiReasoningParameters(body, config, protocol)
     body = applyAiStreamUsageParameters(body, config, protocol)
     const read = async (bodyToSend: Record<string, unknown>): Promise<string> => {
-      const response = await sendAiProviderRequest({ endpoint: aiRequestEndpoint(config), headers: aiRequestHeaders(config, protocol), body: bodyToSend }, { ...options, signal })
+      const signals = [AbortSignal.timeout(180_000)]
+      if (signal) signals.push(signal)
+      if (options.signal) signals.push(options.signal)
+      const response = await sendAiProviderRequest({
+        endpoint: aiRequestEndpoint(config), headers: aiRequestHeaders(config, protocol), body: bodyToSend,
+      }, { ...options, signal: AbortSignal.any(signals) })
       try {
         return await readAiTextResponse(response, protocol, onUpdate, onReasoningUpdate, options.onUsage, options.onResponseHeaders)
       } catch (error) {
@@ -34,5 +42,5 @@ export function createFullCompositionWorkflow(
       }
     }
     return read(body)
-  }, onStage, onStream, aiRepairRetryCount(config), config.promptTemplates)
+  }, onStage, onStream, aiRepairRetryCount({ autoRepair, retryCount }), promptTemplates)
 }

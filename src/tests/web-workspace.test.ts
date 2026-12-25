@@ -231,8 +231,11 @@ describe('web workspace structure', () => {
   test('updates AI streams incrementally without taking over user scrolling', () => {
     expect(app).toContain('shouldFollowScrollEnd(aiReasoningOutput.scrollTop')
     expect(app).toContain('updateTextNode(aiReasoningTextNode, pending)')
-    expect(app).toContain('modalEditor.setStreamText(pending, recordInitialState)')
-    expect(app).toContain('if (aiEditorStreaming) {')
+    expect(html).toContain('id="ai-draft-output"')
+    expect(app).toContain('shouldFollowScrollEnd(draftOutput.scrollTop')
+    expect(app).toContain('updateTextNode(draftOutputText, pendingOutput)')
+    expect(app).toContain('onUpdate: streamDraftOutput')
+    expect(app).not.toContain('modalEditor.setStreamText(')
     expect(modalEditor).toContain('this.textarea.setRangeText(patch.text, end, end')
     expect(app).toContain('reconcileAiActivitySteps(stepper, steps)')
     expect(app).not.toContain('stepper.replaceChildren(')

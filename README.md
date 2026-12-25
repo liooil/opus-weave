@@ -2,10 +2,16 @@
 
 > From idea to score to performance.
 
-OpusWeave is an open-source executable score workstation for humans
-and AI. It turns musical ideas, sheet images, and live MIDI performances
-into structured scores for composing, playback, practice, score following,
-ensemble performance, and recording.
+OpusWeave is an open-source executable score workstation for humans and AI.
+Today you can edit OWT scores, extract a melody from MIDI, play, export and
+practice pitches. Guided practice advances on the right notes or chord tones,
+without grading rhythm.
+
+The GUI exports WAV and can capture both players in a live duet. **Experimental**
+features include real-time AI accompaniment, score drafts and image/MP4
+transcription. **Planned** features include MusicXML, deterministic OMR and
+tempo-following accompaniment. The general-purpose MIDI take recorder is a
+library feature without a standalone GUI record button. See the [roadmap](docs/roadmap.md).
 
 OpusWeave treats a score as more than a static document: it is readable
 by people, executable by instruments, and editable by agents.
@@ -13,7 +19,7 @@ by people, executable by instruments, and editable by agents.
 Application ID: `io.github.liooil.opusweave` · License: Apache-2.0
 
 Web app: [liooil.github.io/opus-weave](https://liooil.github.io/opus-weave/). Every push to `main` publishes the pure browser build through GitHub Pages.
-Install it from the browser to keep the complete workstation—including the synth engine and bundled SoundFonts—available without a network connection after the first load.
+Install the PWA for offline editing and piano playback after caching. The full GM bank loads separately. Remote AI requires a connection.
 
 ---
 
@@ -32,14 +38,14 @@ MIDI playback/export  →  SoundFont synthesis
 | # | Capability |
 |---|---|
 | 1 | Edit `.owt` in RAW text mode by default, with one-key Ctrl shortcuts for app buttons—or switch to advanced Helix modal motions across event, measure and track objects |
-| 2 | Import MIDI through intentional lossy melody extraction with track selection, voice reduction and rhythm quantization |
+| 2 | Import MIDI through intentional lossy melody extraction with voice reduction and rhythm quantization (explicit track selection via CLI/MCP) |
 | 3 | Export OWT to Standard MIDI for playback and interchange |
 | 4 | Play with the FreePiano-style mda Piano default and the full FluidR3Mono GM bank, or load a custom `.sf2` / `.sf3` / `.sfogg` bank |
 | 5 | Connect a physical MIDI keyboard via WebMIDI for live performance, guided practice and AI improvisation |
 | 6 | Switch between OWT, a multi-track beat timeline, five-line staff and Jianpu (numbered) views, all synchronized from the current score |
 | 7 | Monitor Note On/Off, CC and Pitch Bend in real time |
-| 8 | Render MIDI + SoundFont to WAV via the optional system FluidSynth (`render-midi`) |
-| 9 | Stream a fast **Sketch** directly into the editor, or build a section-based **Full Composition** from a plain-text plan with live section updates, validation, assembly and local revision |
+| 8 | Export the current score as WAV in the browser, or render MIDI + SoundFont via optional FluidSynth (`render-midi`) |
+| 9 | Review a Sketch or segmented Full Composition as a diff, audition on piano, save separately, apply or discard. Resume an interrupted plan in the same session |
 | 10 | Drive OWT formatting, validation, playback, import/export and section-based composition through MCP |
 | 11 | Switch the live computer keyboard between OpusWeave chromatic, English-word, Pinyin-tone and FreePiano classic performance layouts |
 | 12 | Load public-domain piano examples including Twinkle Twinkle Little Star, Ode to Joy, Für Elise, Canon in D, Minuet in G and Moonlight Sonata |
@@ -95,6 +101,18 @@ OWT-first tools include `validate_owt`, `format_owt`, `play_owt`,
 `export_owt_to_midi`, `import_midi_to_owt`, and the section-based composition
 plan/compose/assemble/validate/revise tools. Lower-level MIDI and CompositionSpec
 utilities remain available. See [docs/mcp.md](docs/mcp.md) and [docs/owt.md](docs/owt.md).
+
+### Before using AI
+
+New profiles default to the managed service with shared daily quota and
+DeepSeek model discovery. AI actions send prompts, score context, media or
+performance data to the selected service. Use the model catalog or configure
+a local endpoint to switch providers. Settings keeps service options locally. Keys are isolated by provider and service
+URL. Saving one requires explicit consent and stores plain text on this device.
+Use **Forget key** for the selected service. Legacy unscoped keys are removed.
+Sketch can restrict changes to the primary selection. Full Composition and media
+recognition propose whole scores. Stop Improv and choose **Review duet** to review the notes actually played.
+See [drafts and privacy](docs/owt.md#ai-score-editor).
 
 ## SoundFonts
 

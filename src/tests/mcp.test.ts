@@ -80,6 +80,19 @@ describe('MCP server (stdio)', () => {
     ])
   })
 
+  it('reports measured composition fields through both MCP representations', async () => {
+    const { child, send, waitFor } = startServer()
+    children.push(child)
+    send(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } })
+    await waitFor(1)
+    const plan = 'PLAN 0.1\ntitle: Demo\nduration: 60\nmeter: 4/4\nkey: C major\nsection: a | A | 4 | 120 | calm | Piano | sparse | intro\nsection: b | B | 4 | 140 | busy | Piano | dense | climax'
+    const owt = 'owt 0.1 score\ntempo 1:1 60\ntrack "T" channel=1\n| R:4 |\nend'
+    send(2, 'tools/call', { name: 'validate_full_composition', arguments: { plan, owt } })
+    const { result } = await waitFor(2) as { result: { structuredContent: unknown; content: [{ text: string }] } }
+    expect(result.structuredContent).toMatchObject({ bars: 1, targetBars: 8, durationSeconds: 4, missingSections: ['b'], tempoMatchesPlan: false })
+    expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent)
+  })
+
   it('validate_composition returns errors/warnings/stats', async () => {
     const { child, send, waitFor } = startServer()
     children.push(child)

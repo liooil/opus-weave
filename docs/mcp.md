@@ -135,3 +135,20 @@ performance microtiming are not copied into OWT.
   modify.
 - `create_midi` validates too: an invalid spec fails with a precise field
   error and no file is written.
+
+## Interpreting validate_full_composition
+
+JSON text and structuredContent expose the same result. bars and durationSeconds
+measure the actual score through its final rest, integrating its tempo map.
+targetBars and targetDurationSeconds come from the plan. targetDeviationSeconds
+is actual minus target. sections reports actual bars, targetBars, durationSeconds,
+notesPerBar and complete/partial/missing for each planned bar window.
+sectionsPresent lists complete windows and missingSections lists absent windows.
+OWT has no section IDs, so coverage cannot establish musical identity.
+
+Density counts note or chord onsets per bar. climaxDensityIncreased compares
+the first named climax to its preceding complete window, or null when unavailable.
+repetitionRatio counts repeated pitch-and-duration signatures across tracks
+and is null without notes. longestGlobalSilenceBeats includes the tail.
+tempoMatchesPlan checks length, meter and effective BPM at planned and actual
+changes. An end tempo starts on the final bar of a multi-bar section.

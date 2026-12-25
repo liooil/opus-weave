@@ -7,11 +7,13 @@ import { takeToMidi as recordedTakeToMidi, type RecordedTake } from '../midi/mid
 import type { OwtScore, OwtScoreTrack } from './ast.ts'
 import { parseOwtOrThrow } from './parser.ts'
 import { ONE, ZERO, rational, rationalToNumber, type Rational } from './rational.ts'
+import { scoreEnd } from './streaming.ts'
 import { serializeScore } from './serializer.ts'
 
 export function scoreToCompositionSpec(score: OwtScore): CompositionSpec {
   return {
     title: score.title,
+    durationBeats: rationalToNumber(scoreEnd(score)),
     ppq: score.ppq,
     timeSignatures: score.meters.map((meter) => ({
       beat: rationalToNumber(meter.at),
@@ -277,6 +279,14 @@ export function extractMelodyFromMidi(data: ArrayBuffer, options: MelodyExtracti
     })),
   }
   const meter = firstMeter(midi)
+  // Keep the release at its quantized position. Pad silence only, in exact
+  // quarter-note units (a measure need not be an integral number of ticks).
+  const endTick = selected.at(-1)!.endTick
+  const barUnits = meter.numerator * 4 * ppq
+  const remaining = (barUnits - endTick * meter.denominator % barUnits) % barUnits
+  if (remaining) track.events.push({
+    kind: 'rest', at: rational(endTick, ppq), duration: rational(remaining, ppq * meter.denominator), line: 0, column: 0,
+  })
   const tempo = createMidiTempoMap(midi).tempos[0]?.bpm ?? 120
   const key = firstKeySignature(midi)
   const score: OwtScore = {

@@ -73,37 +73,58 @@ export function buildOwtPlaybackMap(text: string, score: OwtScore): OwtPlaybackT
       })
     }
   }
-  return tokens.sort((left, right) => left.startSeconds - right.startSeconds || left.start - right.start)
+  tokens.sort((left, right) => left.startSeconds - right.startSeconds || left.start - right.start)
+  tokens.forEach(Object.freeze)
+  Object.freeze(tokens)
+  return tokens
+}
+
+// Each parsed track is sequential. Cache only immutable maps; a new revision,
+// tempo or source offset produces a separate key, collectible with its score.
+const byRevision = new WeakMap<readonly OwtPlaybackToken[], OwtPlaybackToken[][]>()
+
+function trackTokens(tokens: readonly OwtPlaybackToken[]): OwtPlaybackToken[][] {
+  const cached = byRevision.get(tokens)
+  if (cached) return cached
+  const grouped = new Map<string, OwtPlaybackToken[]>()
+  for (const token of tokens) {
+    const id = token.playbackId.split(':', 1)[0]!
+    const track = grouped.get(id)
+    if (track) track.push(token)
+    else grouped.set(id, [token])
+  }
+  const tracks = [...grouped.entries()].sort(([a], [b]) => Number(a) - Number(b)).map(([, track]) => track)
+  for (const track of tracks) track.sort((a, b) => a.startSeconds - b.startSeconds)
+  if (Object.isFrozen(tokens)) byRevision.set(tokens, tracks)
+  return tracks
+}
+
+function activeTokens(tokens: readonly OwtPlaybackToken[], seconds: number): OwtPlaybackToken[] {
+  return cursorOwtPlaybackTokens(tokens, seconds)
+    .filter(token => seconds >= token.startSeconds && seconds < token.endSeconds)
+    .sort((a, b) => a.startSeconds - b.startSeconds || a.start - b.start)
 }
 
 export function activeOwtSourceRanges(tokens: readonly OwtPlaybackToken[], seconds: number): OwtSourceRange[] {
-  return tokens
-    .filter((token) => seconds >= token.startSeconds && seconds < token.endSeconds)
-    .map(({ start, end }) => ({ start, end }))
+  return activeTokens(tokens, seconds).map(({ start, end }) => ({ start, end }))
 }
 
 export function activeOwtPlaybackIds(tokens: readonly OwtPlaybackToken[], seconds: number): string[] {
-  return tokens
-    .filter((token) => seconds >= token.startSeconds && seconds < token.endSeconds)
-    .map((token) => token.playbackId)
+  return activeTokens(tokens, seconds).map(token => token.playbackId)
 }
 
-/** One cursor event per track at a playback position; active event wins, then next, then last. */
+/** First unexpired token, falling back to the last one after a track ends. */
 export function cursorOwtPlaybackTokens(tokens: readonly OwtPlaybackToken[], seconds: number): OwtPlaybackToken[] {
-  const tracks = new Map<string, OwtPlaybackToken[]>()
-  for (const token of tokens) {
-    const track = token.playbackId.split(':', 1)[0]!
-    tracks.set(track, [...(tracks.get(track) ?? []), token])
-  }
-  return [...tracks.entries()]
-    .sort(([left], [right]) => Number(left) - Number(right))
-    .flatMap(([, trackTokens]) => {
-      const ordered = trackTokens.slice().sort((left, right) => left.startSeconds - right.startSeconds)
-      const token = ordered.find((item) => seconds >= item.startSeconds && seconds < item.endSeconds)
-        ?? ordered.find((item) => item.startSeconds >= seconds)
-        ?? ordered.at(-1)
-      return token ? [token] : []
-    })
+  return trackTokens(tokens).map(track => {
+    let lo = 0
+    let hi = track.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (track[mid]!.endSeconds <= seconds) lo = mid + 1
+      else hi = mid
+    }
+    return track[lo]!
+  })
 }
 
 export function playbackStartForSourceRanges(tokens: readonly OwtPlaybackToken[], ranges: readonly OwtSourceRange[]): number {

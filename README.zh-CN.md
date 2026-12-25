@@ -2,9 +2,13 @@
 
 > 从构思，到乐谱，到演奏。
 
-OpusWeave 是一个面向人与 AI 的开源可执行乐谱工作台。它将音乐构思、
-谱面图片和实时 MIDI 演奏统一为结构化乐谱，并围绕乐谱完成编曲、播放、
-练习、跟谱、合奏与录制。
+OpusWeave 是面向人与 AI 的开源可执行乐谱工作台。当前可以编辑 OWT、从 MIDI
+提取旋律、播放、导出和练习。引导演奏按正确音高或完整和弦推进，暂不评价节奏。
+
+界面支持导出 WAV，也能将实时合奏中双方实际弹出的音符转为乐谱草稿。
+**实验功能**包括实时 AI 伴奏、AI 草稿、图片与 MP4 画面转谱。
+**后续目标**包括 MusicXML、确定性光学识谱、跟随演奏者速度的伴奏。
+通用 MIDI 录制目前仅有库实现，界面尚无独立录制入口。详见[路线图](docs/roadmap.md)。
 
 在 OpusWeave 中，乐谱不只是静态文档：人可以阅读它，乐器可以执行它，
 AI Agent 可以理解并修改它。
@@ -12,7 +16,7 @@ AI Agent 可以理解并修改它。
 应用 ID：`io.github.liooil.opusweave` · 许可证：Apache-2.0
 
 Web 应用：[liooil.github.io/opus-weave](https://liooil.github.io/opus-weave/)。每次推送到 `main` 都会通过 GitHub Pages 发布纯浏览器版本。
-可直接从浏览器安装；首次加载完成后，完整工作站（包括合成器引擎和内置 SoundFont）无需网络也能运行。
+可安装为 PWA，缓存后可离线编辑和使用钢琴。完整 GM 音色库另行加载，远程 AI 需要联网。
 
 ---
 
@@ -31,14 +35,14 @@ MIDI 播放/导出  →  SoundFont 合成
 | # | 能力 |
 |---|---|
 | 1 | 默认以 RAW 原始文本模式编辑 `.owt`，应用按钮使用单键 Ctrl 快捷键；也可切换到进阶 Helix 模态编辑，按事件、小节和轨道对象移动编辑 |
-| 2 | 通过有意的有损转换从 MIDI 提取旋律，支持轨道选择、声部简化和节奏量化 |
+| 2 | 通过有意的有损转换从 MIDI 提取旋律，支持声部简化和节奏量化，CLI 和 MCP 可指定轨道 |
 | 3 | 将 OWT 导出为 Standard MIDI，用于播放和交换 |
 | 4 | 默认使用 FreePiano 风格 mda Piano 与完整 FluidR3Mono GM，也可加载自定义 SoundFont |
-| 5 | 通过 WebMIDI 连接实体键盘，用于实时演奏、引导演奏和 AI 即兴接奏 |
-| 6 | 在多轨节拍时间轴查看和编辑 MIDI，然后提取旋律或导出 |
+| 5 | 通过 WebMIDI 连接实体键盘，用于实时演奏、引导演奏和 实时 AI 即兴合奏 |
+| 6 | 切换 OWT、多轨节拍时间轴、五线谱和简谱，同步查看当前乐谱 |
 | 7 | 实时监视 Note On/Off、CC 和 Pitch Bend |
-| 8 | 通过可选 FluidSynth 将 MIDI + SoundFont 渲染为 WAV |
-| 9 | 将快速**草图**流式写入编辑器，或通过纯文本计划、分段实时更新、校验、合并和局部修订构建**完整作品** |
+| 8 | 在浏览器中直接导出 WAV，或用可选的 FluidSynth 渲染 MIDI 与 SoundFont |
+| 9 | 查看草图或分段完整作品的差异，钢琴试听后应用、另存或放弃。已生成计划可在当前会话中断点续作 |
 | 10 | 通过 MCP 格式化、校验、播放、导入导出 OWT，并执行分段完整作品工作流 |
 | 11 | 在 OpusWeave 半音阶、英文单词、拼音声调和 FreePiano 经典实时演奏布局间切换 |
 | 12 | 内置《欢乐颂》《致爱丽丝》《D 大调卡农》《G 大调小步舞曲》《月光奏鸣曲》等公版钢琴示例 |
@@ -89,6 +93,15 @@ OWT 主流程工具包括 `validate_owt`、`format_owt`、`play_owt`、
 `export_owt_to_midi`、`import_midi_to_owt` 以及分段作品的
 plan/compose/assemble/validate/revise 工具。底层 MIDI 与 CompositionSpec
 工具仍然可用。详见 [docs/mcp.md](docs/mcp.md) 和 [docs/owt.md](docs/owt.md)。
+
+### 使用 AI 前
+
+新配置默认使用托管服务，共享每日额度，支持发现 DeepSeek 模型。使用 AI 时会按功能向所选服务
+发送提示词、谱面上下文、媒体或演奏数据。可从模型目录切换服务或配置本地端点。
+设置保留服务参数，密钥按供应商和服务地址隔离。只有勾选记住密钥才会在设备上明文保存，
+可在对应服务下清除。旧版未绑定服务的密钥会被移除，需要重新输入。
+草图可限定为主选区，整曲和媒体识别会提议替换整谱。停止即兴后选择“审阅合奏草稿”查看实际演奏结果。
+应用后按 Ctrl/Cmd+Z 撤销。详情见[草稿流程](docs/owt.md#ai-score-editor)。
 
 ## 音色库
 

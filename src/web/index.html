@@ -86,7 +86,7 @@
             <label><span data-i18n="improv.tempo">Tempo · BPM</span><input id="improv-bpm" type="number" min="40" max="200" step="1" value="120" /></label>
             <label><span data-i18n="improv.role">AI role</span><select id="improv-role"><option value="accompany" data-i18n="improv.accompany">Accompaniment</option><option value="bass" data-i18n="improv.bass">Bass</option><option value="counterpoint" data-i18n="improv.counterpoint">Counter-melody</option></select></label>
             <label class="improv-participation"><span data-i18n="improv.participation">AI volume</span><input id="improv-participation" type="range" min="10" max="100" value="65" /></label>
-            <div class="improv-actions"><button id="btn-improv-save" type="button" data-shortcut="Ctrl+Shift+S" data-i18n="improv.save" disabled>Keep in score</button><button id="btn-improv-toggle" type="button" data-shortcut="Ctrl+Shift+I" class="primary" data-i18n="improv.start">Start duet</button></div>
+            <div class="improv-actions"><button id="btn-improv-save" type="button" data-shortcut="Ctrl+Shift+S" data-i18n="improv.save" disabled>Review duet</button><button id="btn-improv-toggle" type="button" data-shortcut="Ctrl+Shift+I" class="primary" data-i18n="improv.start">Start duet</button></div>
           </div>
           <div class="improv-roll" role="img" data-i18n-aria-label="improv.rollLabel" aria-label="Live piano roll: your notes, AI notes and upcoming plans">
             <div class="improv-lane-labels"><span data-i18n="improv.you">YOU</span><span data-i18n="improv.ai">AI</span></div>
@@ -107,6 +107,10 @@
           <div id="ai-activity-usage" class="ai-activity-usage" hidden></div>
           <div id="ai-activity-quota" class="ai-activity-quota" hidden></div>
           <ol id="ai-activity-stepper" class="ai-activity-stepper" role="list"></ol>
+          <details id="ai-draft-stream" class="ai-reasoning-panel" hidden>
+            <summary data-i18n="draft.output">Model output</summary>
+            <pre id="ai-draft-output" class="ai-reasoning-stream"></pre>
+          </details>
           <details id="ai-reasoning-panel" class="ai-reasoning-panel" hidden>
             <summary><span class="ai-reasoning-title" data-i18n="ai.reasoningPanel">AI reasoning</span><span id="ai-reasoning-last-line" class="ai-reasoning-last-line" aria-live="polite"></span><span id="ai-reasoning-state" data-i18n="ai.reasoningStreaming">Streaming</span></summary>
             <pre id="ai-reasoning-stream" class="ai-reasoning-stream" aria-live="polite"></pre>
@@ -384,6 +388,7 @@
                   <label class="ai-provider-field"><span data-i18n="settings.provider">Service provider</span><select id="ai-provider"><option value="managed" data-i18n="ai.managedProvider">OpusWeave Managed (shared daily free quota)</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="deepseek">DeepSeek</option><option value="openrouter">OpenRouter</option><option value="ollama">Ollama</option><option value="llamacpp">llama.cpp</option><option value="custom" data-i18n="settings.customProvider">Custom</option></select></label>
                   <label class="ai-billing-currency-field"><span data-i18n="ai.billingCurrency">Billing currency</span><select id="ai-billing-currency"><option value="auto" data-i18n="ai.billingCurrencyAuto">Auto</option><option value="CNY" data-i18n="ai.billingCurrencyCny">Chinese yuan (CNY)</option><option value="USD" data-i18n="ai.billingCurrencyUsd">US dollar (USD)</option></select><small id="ai-billing-currency-source"></small></label>
                   <label class="ai-endpoint-field"><span data-i18n="ai.endpoint">Service URL</span><input id="ai-endpoint" type="url" spellcheck="false" data-i18n-placeholder="ai.endpointPlaceholder" placeholder="Provider service URL" /></label>
+                  <div id="ai-key-actions"><label><input id="ai-remember-key" type="checkbox" /><span data-i18n="ai.remember">Remember key on this device (plain text)</span></label><button type="button" id="ai-forget-key" data-i18n="ai.forget">Forget key</button></div>
                   <label id="ai-api-key-field"><span data-i18n="ai.apiKey">API key (optional)</span><span class="password-field"><input id="ai-api-key" type="password" autocomplete="off" /><button id="btn-ai-key-visibility" type="button" class="field-button" data-i18n="settings.show">Show</button></span></label>
                   <label id="ai-protocol-field"><span data-i18n="ai.protocol">Protocol</span><select id="ai-protocol"><option value="auto" data-i18n="ai.protocolAuto">Auto detect</option><option value="openai-responses">OpenAI Responses</option><option value="openai-chat-completions">OpenAI Chat Completions</option><option value="openai-completions">OpenAI Completions</option><option value="anthropic-messages">Anthropic Messages</option><option value="ollama-native">Ollama Native</option></select></label>
                   <label class="ai-model-field"><span data-i18n="ai.model">Model</span><span class="model-field"><span class="model-field-controls"><select id="ai-model"><option value="__custom__" data-i18n="ai.modelCustom">Custom…</option></select><input id="ai-model-custom" type="text" spellcheck="false" autocomplete="off" data-i18n-placeholder="ai.modelCustomPlaceholder" data-i18n-aria-label="ai.modelCustomPlaceholder" placeholder="Enter model ID" hidden disabled /></span><span class="model-field-actions"><button id="btn-ai-model-directory" type="button" class="field-button" data-i18n="ai.modelDirectory">Catalog</button><button id="btn-ai-refresh-models" class="field-button" data-i18n="ai.refreshModels">Refresh</button></span></span></label>
@@ -559,6 +564,22 @@
         </div>
       </form>
     </dialog>
+    <dialog id="ai-draft" class="ai-compose-dialog" aria-labelledby="ai-draft-title">
+      <div class="draft-review">
+        <h2 id="ai-draft-title" data-i18n="draft.title">Review AI changes</h2>
+        <p id="draft-scope"></p>
+        <pre id="draft-analysis" hidden></pre>
+        <pre tabindex="0" id="draft-diff" dir="ltr"></pre>
+        <p role="status" id="draft-status"></p>
+        <div class="dialog-actions">
+          <button type="button" id="draft-preview" aria-keyshortcuts="Alt+P" data-shortcut="Alt+P" data-i18n="draft.preview">Preview on piano</button>
+          <button type="button" id="draft-stop" aria-keyshortcuts="Alt+X" data-shortcut="Alt+X" data-i18n="draft.stop">Stop preview</button>
+          <button type="button" id="draft-save" aria-keyshortcuts="Alt+S" data-shortcut="Alt+S" data-i18n="draft.save">Save candidate</button>
+          <button type="button" id="draft-discard" aria-keyshortcuts="Escape" data-shortcut="Esc" data-i18n="draft.discard" autofocus>Discard</button>
+          <button type="button" id="draft-apply" aria-keyshortcuts="Alt+A" data-shortcut="Alt+A" class="primary" data-i18n="draft.apply">Apply</button>
+        </div>
+      </div>
+    </dialog>
     <dialog id="ai-compose-dialog" class="ai-compose-dialog" aria-labelledby="ai-compose-title" aria-describedby="ai-compose-description">
       <form id="ai-compose-form">
         <div class="dialog-heading">
@@ -571,6 +592,8 @@
           <label><input type="radio" name="ai-compose-mode" value="sketch" checked><span data-i18n="ai.sketch">Sketch</span></label>
           <label><input type="radio" name="ai-compose-mode" value="full"><span data-i18n="ai.fullComposition">Full Composition</span></label>
         </fieldset>
+        <label><input type="checkbox" id="ai-selected" /><span data-i18n="draft.only">Restrict Sketch to primary selection</span></label>
+        <button type="button" id="ai-resume" aria-keyshortcuts="Alt+R" data-shortcut="Alt+R" hidden data-i18n="draft.resume">Resume interrupted composition</button>
         <label class="dialog-prompt"><span data-i18n="ai.promptLabel">Composition request</span><textarea id="ai-prompt" rows="7" autofocus placeholder="It’s raining"></textarea></label>
         <div class="dialog-actions">
           <button id="btn-ai-cancel" type="button" class="quiet" data-shortcut="Esc" aria-keyshortcuts="Escape" data-i18n="common.cancel">Cancel</button>

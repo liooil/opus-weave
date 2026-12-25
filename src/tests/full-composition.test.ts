@@ -225,3 +225,90 @@ describe('Full Composition workflow', () => {
     expect(analysis.tracks[0]).toMatchObject({ channel: 1, program: 0, minPitch: 60, maxPitch: 81 })
   })
 })
+
+test('coverage is measured, including partial windows and trailing silence', () => {
+  const plan = parseCompositionPlan(planText.replaceAll('| 2 |', '| 4 |'))
+  const result = analyzeFullComposition(plan, 'owt 0.1 score\ntempo 1:1 60\ntrack "T" channel=1\n| R:4 |\nend')
+  expect(result).toMatchObject({ bars: 1, targetBars: 8, durationSeconds: 4, longestGlobalSilenceBeats: 4,
+    sectionsPresent: [], missingSections: ['battle'], tempoMatchesPlan: false, climaxDensityIncreased: null, repetitionRatio: null })
+  expect(result.sections[0]).toMatchObject({ status: 'partial', durationSeconds: 4, bars: 1 })
+})
+
+for (const failed of ['intro', 'middle', 'battle']) {
+  test('resume from ' + failed + ' without regenerating prior sections', async () => {
+    const calls: string[] = []
+    const workflow = new FullCompositionWorkflow(async (phase, prompt) => {
+      if (phase === 'plan') return planText.replace('section: battle', 'section: middle | Middle | 2 | 120 | calm | Piano | sparse | bridge\nsection: battle')
+      const id = /section (\w+)/.exec(prompt)![1]!
+      const fail = id === failed && !calls.includes(id)
+      calls.push(id)
+      if (fail) throw Error('offline')
+      return id === 'battle' ? battle : intro
+    })
+    await expect(workflow.run('demo')).rejects.toThrow('offline')
+    const result = await workflow.resume()
+    expect(result.analysis.sectionsPresent).toEqual(['intro', 'middle', 'battle'])
+    expect(calls).toHaveLength(4)
+    expect(calls.filter(id => id === failed)).toHaveLength(2)
+    expect(result.analysis.climaxDensityIncreased).toBe(true)
+    expect(result.analysis.tempoMatchesPlan).toBe(true)
+  })
+}
+
+for (const retries of [0, 1]) {
+  test('repair carries failed draft and diagnostic, retries=' + retries, async () => {
+    const workflow = new FullCompositionWorkflow(async (phase, prompt) => {
+      if (phase === 'plan') return planText
+      if (phase === 'repair') {
+        expect(prompt).toContain('broken draft 987')
+        expect(prompt).toContain('Repair validation error:')
+        expect(prompt).toContain('section intro')
+        return intro
+      }
+      return prompt.includes('section intro') ? 'broken draft 987' : battle
+    }, undefined, undefined, retries)
+    if (retries) expect((await workflow.run('demo')).analysis.bars).toBe(4)
+    else {
+      await expect(workflow.run('demo')).rejects.toThrow()
+      expect((await workflow.resume()).analysis.bars).toBe(4)
+    }
+  })
+}
+
+test('cancel discards a late result and resume only fills the gap', async () => {
+  let interrupt = true
+  const workflow: FullCompositionWorkflow = new FullCompositionWorkflow(async (phase, prompt) => {
+    if (phase === 'plan') return planText
+    if (prompt.includes('section intro')) return intro
+    if (interrupt) { interrupt = false; workflow.cancel() }
+    return battle
+  })
+  await expect(workflow.run('cancel')).rejects.toMatchObject({ name: 'AbortError' })
+  expect(workflow.composedSections.map(s => s.id)).toEqual(['intro'])
+  const first = workflow.composedSections[0]
+  expect((await workflow.resume()).analysis.sectionsPresent).toEqual(['intro', 'battle'])
+  expect(workflow.composedSections[0]).toBe(first!)
+})
+
+test('conflicting track can be repaired before finalization', async () => {
+  const workflow = new FullCompositionWorkflow(async (phase, prompt) => {
+    if (phase === 'plan') return planText
+    if (phase === 'repair') {
+      expect(prompt).toContain('must keep channel=1 program=0')
+      expect(prompt).toContain('channel=2')
+      return battle
+    }
+    return prompt.includes('section intro') ? intro : battle.replace('channel=1', 'channel=2')
+  })
+  await expect(workflow.run('test')).rejects.toThrow('must keep')
+  expect((await workflow.resume()).analysis.bars).toBe(4)
+})
+
+test('fractional quarter-note section lengths retain trailing silence', async () => {
+  const odd = planText.replace('4/4', '3/8').replaceAll('| 2 |', '| 1 |')
+  const workflow = new FullCompositionWorkflow(async phase => phase === 'plan' ? odd
+    : 'owt 0.1 score\nmeter 1:1 3/8\ntrack "Piano" channel=1\n| R:3/2 |\nend')
+  const result = await workflow.run('test')
+  expect(result.analysis).toMatchObject({ bars: 2, longestGlobalSilenceBeats: 3, tempoMatchesPlan: true })
+  expect(result.analysis.durationSeconds).toBeCloseTo(90 / 120 + 90 / 140)
+})

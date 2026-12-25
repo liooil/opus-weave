@@ -1,5 +1,6 @@
 import type { OwtDocument, OwtScore, OwtScoreTrack, ScoreEvent, ScorePosition } from './ast.ts'
-import { formatNoteName, scorePositionToQuarter } from './parser.ts'
+import { MeasureIndex } from './measure-index.ts'
+import { formatNoteName } from './parser.ts'
 import {
   ZERO,
   addRational,
@@ -39,23 +40,15 @@ function eventToken(event: ScoreEvent, defaultVelocity: number): string {
   }
 }
 
-function nextMeasureBoundary(cursor: Rational, score: OwtScore): Rational {
-  for (let measure = 1; measure <= 100000; measure++) {
-    const boundary = scorePositionToQuarter({ measure: measure + 1, beat: { numerator: 1, denominator: 1 } }, score.meters)
-    if (compareRational(boundary, cursor) > 0) return boundary
-  }
-  throw new Error('score exceeds supported measure range')
-}
-
-/** Maximum measures per canonical line when no phrase boundary breaks earlier. */
 const MAX_MEASURES_PER_LINE = 4
 
-function serializeTrack(track: OwtScoreTrack, score: OwtScore): string[] {
+function serializeTrack(track: OwtScoreTrack, index: MeasureIndex): string[] {
   const lines = [`track ${quote(track.name)} channel=${track.channel} program=${track.program} velocity=${track.velocity}`, '']
   const events = track.events.slice().sort((a, b) => compareRational(a.at, b.at) || a.line - b.line || a.column - b.column)
   let cursor = ZERO
-  let boundary = nextMeasureBoundary(cursor, score)
   let previousBoundary = ZERO
+  let bar = 1
+  let boundary = index.start(bar)
   let tokens = ['|']
   let measuresOnLine = 0
   /** Duration of a rest filling the tail of the measure being written. */
@@ -77,7 +70,7 @@ function serializeTrack(track: OwtScoreTrack, score: OwtScore): string[] {
       measuresOnLine = 0
     }
     previousBoundary = boundary
-    boundary = nextMeasureBoundary(cursor, score)
+    boundary = index.start(++bar)
     trailingRest = undefined
     finalNote = undefined
   }
@@ -115,8 +108,9 @@ export function serializeScore(score: OwtScore): string {
   for (const tempo of score.tempos) lines.push(`tempo ${formatPosition(tempo.position)} ${Number(tempo.bpm.toFixed(6))}`)
   for (const key of score.keys) lines.push(`key ${formatPosition(key.position)} ${key.tonic} ${key.mode}`)
   lines.push('')
+  const measures = new MeasureIndex(score.meters)
   for (let index = 0; index < score.tracks.length; index++) {
-    lines.push(...serializeTrack(score.tracks[index]!, score))
+    lines.push(...serializeTrack(score.tracks[index]!, measures))
     if (index < score.tracks.length - 1) lines.push('')
   }
   lines.push('', 'end')

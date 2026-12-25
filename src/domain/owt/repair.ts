@@ -1,6 +1,6 @@
 import { parseOwt, scoreTokenDuration, scoreTokens, stripComment } from './parser.ts'
-import { addRational, compareRational, formatRational, rational, subtractRational, ZERO, type Rational } from './rational.ts'
-import type { OwtScore } from './ast.ts'
+import { addRational, compareRational, formatRational, subtractRational, ZERO, type Rational } from './rational.ts'
+import { MeasureIndex } from './measure-index.ts'
 
 export interface OwtRepairResult {
   text: string
@@ -49,71 +49,6 @@ function splitTimedEvent(text: string, left: Rational, right: Rational): string 
   return `${head}:${formatRational(left)}${attrs} | ${head}:${formatRational(right)}${attrs}`
 }
 
-interface BoundaryWindow {
-  exact: boolean
-  previous?: Rational
-  next?: Rational
-}
-
-/**
- * Lazily index measure boundaries once for the whole repair pass.
- *
- * The previous implementation searched from measure one for every lookup and
- * called scorePositionToQuarter() for every candidate. A long, but valid,
- * duration therefore turned a boundary lookup into quadratic work. Keeping a
- * shared monotonically-grown index makes the same operation linear in the
- * furthest measure reached, regardless of how many tracks or bar lines query
- * it.
- */
-function createMeasureBoundaryLookup(score: OwtScore): (cursor: Rational) => BoundaryWindow {
-  const boundaries: Rational[] = [ZERO]
-  const meters = score.meters
-  let meterIndex = 0
-  let activeMeter = meters[0] ?? {
-    position: { measure: 1, beat: rational(1) },
-    at: ZERO,
-    numerator: 4,
-    denominator: 4,
-  }
-
-  const appendBoundary = (): boolean => {
-    // boundaries[n] is the start of measure n + 1. Match the existing upper
-    // limit whose final candidate is the start of measure 100000.
-    if (boundaries.length >= 100000) return false
-    const measure = boundaries.length
-    while (meterIndex + 1 < meters.length && meters[meterIndex + 1]!.position.measure <= measure) {
-      activeMeter = meters[++meterIndex]!
-    }
-    const length = rational(activeMeter.numerator * 4, activeMeter.denominator)
-    boundaries.push(addRational(boundaries.at(-1)!, length))
-    return true
-  }
-
-  return (cursor): BoundaryWindow => {
-    while (compareRational(boundaries.at(-1)!, cursor) < 0 && appendBoundary()) {
-      // Extend only as far as this query needs; later queries reuse the work.
-    }
-
-    let low = 0
-    let high = boundaries.length
-    while (low < high) {
-      const middle = (low + high) >> 1
-      if (compareRational(boundaries[middle]!, cursor) < 0) low = middle + 1
-      else high = middle
-    }
-
-    const candidate = boundaries[low]
-    if (candidate && compareRational(candidate, cursor) === 0) {
-      return { exact: true, previous: low > 0 ? boundaries[low - 1] : undefined }
-    }
-    return {
-      exact: false,
-      previous: low > 0 ? boundaries[low - 1] : boundaries.at(-1),
-      next: candidate,
-    }
-  }
-}
-
 function applyPatches(text: string, patches: TextPatch[]): string {
   const ordered = patches.slice().sort((left, right) => right.start - left.start || right.end - left.end)
   let output = text
@@ -127,6 +62,7 @@ function repairBarBoundaries(text: string, options: OwtRepairOptions): { text: s
   if (!score || !parsed.diagnostics.some((diagnostic) => STRUCTURAL_REPAIR_ERRORS.has(diagnostic.code))) return { text, changes: [] }
   if (parsed.diagnostics.some((diagnostic) => diagnostic.severity === 'error' && !STRUCTURAL_REPAIR_ERRORS.has(diagnostic.code))) return { text, changes: [] }
 
+  const measures = new MeasureIndex(score.meters)
   const offsets = lineStartOffsets(text)
   const patches: TextPatch[] = []
   const changes = new Set<string>()
@@ -136,7 +72,14 @@ function repairBarBoundaries(text: string, options: OwtRepairOptions): { text: s
   let segmentEvents: RepairEvent[] = []
   let unsupportedToken = false
   let unresolvedSegment = false
-  const findBoundaryWindow = createMeasureBoundaryLookup(score)
+  function findBoundaryWindow(at: Rational): { exact: boolean; previous?: Rational; next?: Rational } {
+    if (compareRational(at, ZERO) === 0) return { exact: true }
+    let bar: number
+    try { bar = measures.barsUntil(at) } catch { return { exact: false } }
+    if (bar >= 100000) return { exact: false }
+    const next = measures.start(bar)
+    return { exact: compareRational(next, at) === 0, previous: measures.start(bar - 1), next }
+  }
 
   const finishTrack = (insertAt: number): void => {
     if (unresolvedSegment) return

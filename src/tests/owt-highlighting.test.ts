@@ -71,3 +71,15 @@ describe('OWT playback source mapping', () => {
     expect(html).toContain('class="owt-syntax-note owt-token-playing">E4:1</span>')
   })
 })
+
+test('indexed playback survives seeks and does not reuse offsets or tempos across revisions', () => {
+  const edited = melody.replace('Highlight', 'Revised title').replace('120', '60')
+  const original = buildOwtPlaybackMap(melody, parseOwtOrThrow(melody))
+  const revised = buildOwtPlaybackMap(edited, parseOwtOrThrow(edited))
+  expect(cursorOwtPlaybackTokens(original, 0.75)[0]).toBe(original[1]!)
+  expect(cursorOwtPlaybackTokens(revised, 0.75)[0]).toBe(revised[0]!)
+  expect(activeOwtSourceRanges(revised, 0.75)[0]?.start).toBe(edited.indexOf('C4:1'))
+  expect(activeOwtPlaybackIds(original, 2)).toEqual([])
+  expect(cursorOwtPlaybackTokens(original, 20)[0]).toBe(original[3]!)
+  expect(cursorOwtPlaybackTokens(original, 0)[0]).toBe(original[0]!)
+})

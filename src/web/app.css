@@ -1453,3 +1453,9 @@ progress::-moz-progress-bar { background: var(--accent); }
   .improv-empty strong { font-size: 13px; }
   .improv-diagnostics { padding-inline: 16px; }
 }
+#ai-draft { width: min(880px, 94vw); max-height: 90vh; overflow: auto; }
+.draft-review { padding: 20px; color: var(--text); }
+.draft-review pre { font: 13px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+#draft-diff { max-height: 40vh; overflow: auto; padding: 12px; background: var(--field); border-radius: 8px; }
+.draft-review .dialog-actions { flex-wrap: wrap; }
+#ai-key-actions:not([hidden]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

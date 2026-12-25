@@ -123,6 +123,7 @@ describe('SpessaSynthEngine live MIDI delivery', () => {
     seam.synth = {}
     seam.sequencer = sequencer
     await engine.playMidi(new ArrayBuffer(1), 'loop.mid')
+    expect(sequencer).toMatchObject({ skipToFirstNoteOn: false })
     expect(sequencer.loopCount).toBe(Infinity)
     engine.setLooping(false)
     expect(sequencer.loopCount).toBe(0)

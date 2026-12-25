@@ -142,8 +142,7 @@ action label reads **Play** while paused and **Pause** while playing. The global
 **Return to beginning** action silences current playback, moves the persistent
 score cursor to beat zero and remains available in every score view; it is not
 a separate stopped state.
-Selected OWT ranges repeat their exact range, while AI-improv responses remain
-one-shot.
+Selected OWT ranges repeat their exact range. Live duets use a separate clock.
 For events, **Insert before** and **Insert after** arm a performance edit: play
 one note on MIDI, the computer keyboard or the virtual piano, and it is inserted
 before or after the selected event while keeping its duration. **Play to replace
@@ -221,8 +220,15 @@ suggestions on each opening, and an empty submission uses the displayed
 suggestion. After submission, the dialog closes and the button itself reports
 working, success or failure by its text and color.
 
-Service URL, optional API key, protocol, model and expandable prompt-template
-settings live on the **Settings** page and are stored locally in the browser.
+Service URL, protocol, model and templates are saved locally. Keys default to
+session-only. **Remember key on this device** saves plain text in localStorage
+under provider + normalized scheme, host, port and path. Any script on the same
+origin can access remembered keys. **Forget key** removes the current key.
+Migration strips old unscoped keys while keeping non-secret options. Use a
+plain HTTP(S) base URL without query, fragment or embedded credentials.
+Discovery and generation share the same key scope. Managed, Ollama and
+llama.cpp presets omit personal credentials. Redirects are rejected.
+
 Shared behavior instructions and the composition, media-transcription and
 improvisation templates are independently editable. `{instruction}` marks where
 each feature's user-entered request is inserted. The current OWT and built-in
@@ -235,29 +241,44 @@ model-list API. llama.cpp servers are recognized on LAN port 8080 and both
 `/models` and `/v1/models` are supported. Manual model IDs remain available.
 Auto detection supports OpenAI Responses, OpenAI Chat, Anthropic Messages,
 Ollama native, OpenRouter and llama.cpp/OpenAI-compatible servers; legacy OpenAI
-Completions is available as a manual protocol choice. The source contains no
-default endpoint or model. When no
-endpoint/model is configured, the button instead opens a prepared, editable
+Completions is available as a manual protocol choice. New profiles default to
+the managed service with shared quota and DeepSeek discovery. The model
+catalog also offers alternative services. If no usable model is configured,
+the button instead opens a prepared, editable
 prompt containing the current score and OWT validity rules. It can be copied
 into any AI chat, and the returned OWT can always be pasted directly into the
 editor.
 
-- A typed or suggested prompt edits the current OWT. Validation and playback
-  happen only after the complete AI document has arrived.
+- Sketch sends the primary selection or caret context. Enable **Restrict Sketch**
+  to require an unchanged prefix and suffix around that range. A changed
+  comment or whitespace outside the range rejects the candidate. The model
+  returns a complete score. Full Composition and media imports propose whole
+  replacements. Review removed and added lines, preview with the bundled
+  piano, save a separate file or discard. Apply commits one undo step
+  (Ctrl/Cmd+Z). If the editor changed meanwhile, save separately.
+- Reopen AI composition and choose **Resume interrupted composition** after
+  a section error or cancellation. Only missing sections are generated.
+  Starting a new full plan or reloading clears this in-memory checkpoint.
+  A failed planning request has no sections to recover.
 - **Open / Import** and drag-and-drop share one dispatcher: OWT opens directly,
   MIDI is converted deterministically, and score images or MP4 files go to AI.
   Images are sent as multimodal content; MP4 files are decoded in the browser
   and sampled into up to eight JPEG frames before transcription.
-- **Improv mode** clears the current score and creates an empty two-track improvisation: track 1 is the human performance and track 2 is reserved for the AI response. Every accepted MIDI, computer-keyboard or virtual-keyboard note is converted to OWT immediately and written into track 1 while the user plays. After all notes are released and input is silent for 1.2 seconds, the completed first track is sent to the model, which may only continue the second AI track. Valid responses are normalized and played; if the generated OWT is invalid, the response is left in the editor for the diagnostics panel and the mode returns to listening. Playing during the AI response interrupts it immediately and begins the next user turn.
+- **Improv mode** listens to MIDI, computer-keyboard and virtual-keyboard
+  input. A dedicated session uses the selected BPM and a rolling plan of
+  upcoming AI notes. The model receives performance context during the duet.
+  Stop and choose **Review duet** to transcribe the human part and the AI
+  notes actually played, excluding unplayed plans. Overlapping voices can
+  require additional OWT tracks. The editor stays unchanged until Apply.
 
-AI requests are sent directly from the browser to the configured provider
-endpoint. Generation is one-shot by default and is considered complete as soon
-as the model returns content; OWT syntax conformance is reported by the editor
-diagnostics, not treated as a generation failure. The optional **Ask the
-model to repair invalid AI OWT** setting can be enabled to return parser
-diagnostics to the model for a bounded number of retries.
+Requests go directly from the browser to the configured service. Sketch and
+media generation are one-shot by default. Output streams into **Model output**
+separately from the editor. Compilation gates review and application, not
+generation. Rejected output stays available for inspection alongside errors.
+Optional bounded repair sends the failed text and diagnostics to the model.
+Full Composition also normalizes sections locally before requesting repair.
 
-## Lossy MIDI import
+## Lossy MIDI import## Lossy MIDI import
 
 MIDI import extracts an editable melody instead of preserving the MIDI event
 stream. The conversion is intentionally lossy and deterministic:
@@ -271,7 +292,11 @@ stream. The conversion is intentionally lossy and deterministic:
 5. Quantize note starts and durations to `1/8`, `1/16` or `1/32`.
 6. Preserve the first tempo, meter and key signature when available.
 7. Emit one track named `Melody`.
-8. Discard accompaniment tracks, drum notes, CC, pitch bend, aftertouch, SysEx,
+8. Append only the missing fraction of the final measure as silence. This
+   preserves quantized note releases, leaves complete bars alone and rounds
+   the score length up to a full bar, including short recorded phrases. Trailing
+   rests count towards playback and [MIDI duration](midi-model.md#score-length-and-loops).
+9. Discard accompaniment tracks, drum notes, CC, pitch bend, aftertouch, SysEx,
    raw track structure and performance microtiming.
 
 The importer returns a report containing the selected track/channel, input and

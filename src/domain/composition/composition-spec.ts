@@ -87,6 +87,8 @@ export interface CompositionSpec {
   title?: string
   /** Ticks per quarter note. Default 480. */
   ppq?: number
+  /** Explicit score end in quarter-note beats, including trailing rests. */
+  durationBeats?: number
   timeSignatures?: TimeSignatureEvent[]
   tempos?: TempoEvent[]
   keySignatures?: KeySignatureEvent[]

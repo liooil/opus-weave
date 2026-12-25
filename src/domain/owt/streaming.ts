@@ -14,7 +14,7 @@ function trackEnd(track: OwtScoreTrack): Rational {
   return track.events.reduce((end, event) => compareRational(eventEnd(event), end) > 0 ? eventEnd(event) : end, ZERO)
 }
 
-function scoreEnd(score: OwtScore): Rational {
+export function scoreEnd(score: OwtScore): Rational {
   return score.tracks.reduce((end, track) => compareRational(trackEnd(track), end) > 0 ? trackEnd(track) : end, ZERO)
 }
 

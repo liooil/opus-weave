@@ -141,6 +141,7 @@ export class ModalOwtEditor {
   private register = ''
   private undoStack: Snapshot[] = []
   private redoStack: Snapshot[] = []
+  private rawReplacement?: string
   private insertStart?: Snapshot
   private pendingTimer?: number
   private composing = false
@@ -185,6 +186,8 @@ export class ModalOwtEditor {
   deleteTextRange(start: number, end: number): void { this.replaceTextRange(start, end, '') }
   insertText(at: number, insert: string): void { this.replaceTextRange(at, at, insert) }
   setText(text: string, record = false): void {
+    if (record && this.mode === 'insert') this.enterMode('normal')
+    this.rawReplacement = record && this.mode === 'raw' ? text : undefined
     if (record) this.pushUndo()
     this.textarea.value = text; this.selections = [this.mode === 'raw' ? cursor(text, 0) : this.eventSelectionAt(0)]; this.primary = 0
     this.sync(); this.callbacks.onChange(text); this.render()
@@ -390,7 +393,7 @@ export class ModalOwtEditor {
     this.pending = value; window.clearTimeout(this.pendingTimer); this.pendingTimer = window.setTimeout(() => this.clearPending(), 1500)
     this.hints.hidden = false; this.render()
   }
-  private clearPending(): void { this.pending = ''; window.clearTimeout(this.pendingTimer); this.hints.hidden = true; this.render() }
+  private clearPending(): void { this.pending = ''; clearTimeout(this.pendingTimer); this.hints.hidden = true; this.render() }
   private promptOpen(): void {
     this.mode = 'command'; this.prompt.hidden = false
     this.prompt.value = ':'
@@ -516,7 +519,15 @@ export class ModalOwtEditor {
   private keydown(event: KeyboardEvent): void {
     if (this.composing || event.isComposing) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void this.callbacks.onCommand('save'); return }
-    if (this.mode === 'raw') return
+    if (this.mode === 'raw') {
+      // A programmatic textarea replacement is outside the browser's undo history.
+      if (this.rawReplacement === this.text && (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        this.rawReplacement = undefined
+        this.undo()
+      }
+      return
+    }
     if (this.mode === 'insert') {
       if (event.key === 'Escape') { event.preventDefault(); this.enterMode('normal') }
       else if (this.selections.length > 1 && !event.ctrlKey && !event.metaKey && !event.altKey && event.key.length === 1) { event.preventDefault(); this.insertAll(event.key) }

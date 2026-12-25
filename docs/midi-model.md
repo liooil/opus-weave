@@ -2,8 +2,7 @@
 
 OpusWeave uses **Standard MIDI File (SMF)** as its performance/playback
 format — SMF Type 1 on export. MusicXML / MXL is planned as the future
-notation format (see `docs/roadmap.md`), and images/PDF (OMR) are planned
-entry points.
+notation format (see `docs/roadmap.md`), and deterministic OMR/PDF are planned. Model-assisted image input is experimental.
 
 `CompositionSpec` is OpusWeave's **AI/API input model**: a structured way for
 agents, CLIs and MCP tools to describe music. It is **not** a new music file
@@ -39,7 +38,8 @@ standard. The persistent output of `create_midi` is always standard MIDI.
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `title` | string | — | Sequence title |
-| `ppq` | int > 0 | 480 | Ticks per quarter note |
+| `durationBeats` | number ≥ 0 | inferred | Optional total score length including trailing silence. Must cover all notes. |
+| `ppq` | int 1–32767 | 480 | Ticks per quarter note |
 | `tempos` | `{beat, bpm}[]` | `[{beat:0, bpm:120}]` | Tempo map; `beat` ≥ 0, `bpm` > 0 |
 | `timeSignatures` | `{beat, numerator, denominator}[]` | `[]` | `denominator` must be a power of two |
 | `keySignatures` | `{beat, tonic, mode}[]` | `[]` | Key signature meta events; `tonic` such as `C`, `F#` or `Bb`, `mode` `major`/`minor` |
@@ -114,3 +114,14 @@ the recorder share it, so rounding is consistent across the app.
 
 Corrupt files raise `OpusWeaveError('midi-corrupt')` instead of leaking
 parser exceptions.
+
+## Score length and loops
+
+OWT supplies the maximum track end including rests. For a positive explicit
+length we emit standard SMF Marker meta-events (FF 06) named loopStart at
+tick zero and loopEnd at the rounded score end on the final track. This makes
+the writer place End of Track at that position even for pure silence. Spessa
+uses loopEnd in duration calculation and would otherwise stop at the last
+channel event. No synthetic notes or controllers are added. Playback starts
+at zero including leading rests. Other players may have their own trimming
+and loop-marker policies. Omit the field for legacy event-based export.

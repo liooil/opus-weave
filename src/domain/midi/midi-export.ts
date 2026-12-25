@@ -76,6 +76,14 @@ export function buildMidi(spec: CompositionSpec): ArrayBuffer {
     writeTrack(builder, spec.tracks[i]!, i, tempoMap)
   }
 
+  // The writer regenerates EOT at the last event. SMF marker meta-events
+  // preserve silence through rewrites and define Spessa's loop/duration.
+  if (spec.durationBeats) {
+    const track = spec.tracks.length
+    builder.addEvent(0, track, 0x06 as MIDIMessageType, [...new TextEncoder().encode('loopStart')])
+    builder.addEvent(tempoMap.beatToTick(spec.durationBeats), track, 0x06 as MIDIMessageType, [...new TextEncoder().encode('loopEnd')])
+  }
+
   // Events must be in tick order before writing: writeMIDIInternal computes
   // deltas from the array order, so an out-of-order event would corrupt the
   // absolute timing of everything after it.
